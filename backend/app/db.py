@@ -45,6 +45,16 @@ class Store:
                 tokens_in INTEGER NOT NULL, tokens_out INTEGER NOT NULL
             );
             CREATE INDEX IF NOT EXISTS charges_date ON charges(date);
+            CREATE INDEX IF NOT EXISTS records_session
+                ON records(collection, json_extract(value, '$.session_id'));
+            CREATE INDEX IF NOT EXISTS records_usage_agent ON records(
+                COALESCE(json_extract(value, '$.billed_agent_id'), json_extract(value, '$.agent_id'))
+            ) WHERE collection='wb_usage';
+            CREATE INDEX IF NOT EXISTS records_pending_tasks
+                ON records(json_extract(value, '$.status')) WHERE collection='wb_tasks';
+            CREATE INDEX IF NOT EXISTS records_link_room
+                ON records(collection, json_extract(value, '$.room_id'))
+                WHERE collection IN ('links', 'link_jobs', 'wb_memory');
         """
         for statement in schema.strip().rstrip(";").split(";"):
             self.conn.exec_driver_sql(statement)
@@ -75,6 +85,40 @@ class Store:
             "SELECT value FROM records WHERE collection=? ORDER BY rowid", (collection,),
         )]
 
+    def room_records(self, collection, room):
+        return [json.loads(row[0]) for row in self.conn.exec_driver_sql(
+            "SELECT value FROM records WHERE collection=? AND json_extract(value, '$.session_id')=? ORDER BY rowid",
+            (collection, room),
+        )]
+
+    def agent_usage(self, agent):
+        return [json.loads(row[0]) for row in self.conn.exec_driver_sql(
+            "SELECT value FROM records WHERE collection='wb_usage' AND "
+            "COALESCE(json_extract(value, '$.billed_agent_id'), json_extract(value, '$.agent_id'))=?",
+            (agent,),
+        )]
+
+    def link_records(self, collection, room):
+        return [json.loads(row[0]) for row in self.conn.exec_driver_sql(
+            "SELECT value FROM records WHERE collection IN ('links', 'link_jobs', 'wb_memory') "
+            "AND collection=? AND json_extract(value, '$.room_id')=? ORDER BY rowid",
+            (collection, room),
+        )]
+
+    def pending_tasks(self):
+        return [json.loads(row[0]) for row in self.conn.exec_driver_sql(
+            "SELECT value FROM records WHERE collection='wb_tasks' "
+            "AND json_extract(value, '$.status') IN ('queued','waiting') ORDER BY rowid"
+        )]
+
+    def room_memory(self, room, owner=None):
+        return [json.loads(row[0]) for row in self.conn.exec_driver_sql(
+            "SELECT value FROM records WHERE collection='wb_memory' AND ("
+            "json_extract(value, '$.room_id')=? OR (json_extract(value, '$.scope')='user' "
+            "AND json_extract(value, '$.owner_id')=?)) ORDER BY rowid",
+            (room, owner),
+        )]
+
     def put(self, collection, key, value):
         self.conn.exec_driver_sql(
             "INSERT INTO records VALUES (?, ?, ?) ON CONFLICT(collection,key) DO UPDATE SET value=excluded.value",
@@ -100,6 +144,10 @@ class Store:
             for collection in ("rooms", "room_members", "room_states", "room_summaries"):
                 self.delete(collection, room)
             self.conn.exec_driver_sql("DELETE FROM messages WHERE room=?", (room,))
+            self.conn.exec_driver_sql(
+                "DELETE FROM records WHERE collection IN ('links', 'link_jobs') AND json_extract(value, '$.room_id')=?",
+                (room,),
+            )
 
     def charge(self, room, user, member, usage):
         amount = int(money(usage.cost_cny or 0) * 10000)

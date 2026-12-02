@@ -1,129 +1,211 @@
-import { useEffect, useState } from 'react'
-import { api, type Usage, type UsageRange } from '../api'
-import { Avatar } from '../components/Avatar'
-import { Icon, ModeGlyph } from '../components/Icon'
-import { yuan } from '../labels'
-import { useSession } from '../state/session'
+import { useEffect, useMemo, useState } from 'react'
+import type { CostOverview } from '../api'
+import { v12 } from '../api/v12client'
+import { AllBillsPanel, cny, SessionCostPanel } from '../components/CostPanels'
+import { Icon } from '../components/Icon'
+import { ProviderBillingPanel, WorkbenchUsagePanel } from '../components/WorkbenchUsage'
 
-function Ring({ ratio, color, label }: { ratio: number; color: string; label: string }) {
-  const C = 2 * Math.PI * 31
-  return (
-    <svg width="76" height="76" viewBox="0 0 76 76" aria-hidden>
-      <circle cx="38" cy="38" r="31" fill="none" stroke="#ECECF0" strokeWidth="8" />
-      <circle cx="38" cy="38" r="31" fill="none" stroke={color} strokeWidth="8" strokeLinecap="round" strokeDasharray={C} strokeDashoffset={C * (1 - Math.min(1, ratio))} transform="rotate(-90 38 38)" />
-      <text x="38" y="43" textAnchor="middle" fontSize="15" fontWeight="700" fill="#1A1A1C">{label}</text>
-    </svg>
-  )
+type Tab = 'overview' | 'sessions' | 'bills' | 'detail' | 'tokens'
+type Range = 'week' | 'month' | 'all'
+type SplitMode = 'member' | 'agent' | 'session'
+
+const PROVIDER_META: Record<string, { label: string; color: string }> = {
+  anthropic: { label: 'Anthropic', color: '#c9744a' },
+  openai: { label: 'OpenAI', color: '#2f8f6f' },
+  gemini: { label: 'Google', color: '#4a73d9' },
+  deepseek: { label: 'DeepSeek', color: '#5b5ee0' },
+  apikey_fan: { label: '中转站', color: '#7a52c7' },
+  compatible: { label: '兼容 API', color: '#0e8a9a' },
 }
 
-const fmtTokens = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : `${Math.round(n / 1000)}k`)
-
 export function UsagePage() {
-  const { who, members } = useSession()
-  const [range, setRange] = useState<UsageRange>('month')
-  const [u, setU] = useState<Usage | null>(null)
-  const [err, setErr] = useState<string | null>(null)
+  const [tab, setTab] = useState<Tab>('overview')
+  const [range, setRange] = useState<Range>('month')
+  const [split, setSplit] = useState<SplitMode>('member')
+  const [overview, setOverview] = useState<CostOverview | null>(null)
+  const [err, setErr] = useState('')
 
-  useEffect(() => { setErr(null); api.usage(range).then(setU).catch((e) => setErr(e.message)) }, [range])
+  useEffect(() => {
+    if (tab !== 'overview') return
+    let active = true
+    setErr('')
+    v12.costOverview(range)
+      .then((d) => { if (active) setOverview(d) })
+      .catch((e: Error) => { if (active) setErr(e.message) })
+    return () => { active = false }
+  }, [tab, range])
 
-  const memberIds = u ? [...new Set(u.by_day.flatMap((d) => Object.keys(d.by_member)))] : []
-  const maxDay = u ? Math.max(0.01, ...u.by_day.map((d) => Object.values(d.by_member).reduce((a, b) => a + b, 0))) : 1
-  const colorOf = (id: string) => who(id)?.color ?? members.find((m) => m.id === id)?.color ?? '#999'
-  const ratio = u?.team_budget_cny ? u.total_cny / u.team_budget_cny : 0
-  const tokens = u ? u.tokens_in + u.tokens_out : 0
+  const splitRows = useMemo(() => {
+    if (!overview) return []
+    if (split === 'member') {
+      return (overview.by_member ?? []).map((m) => ({
+        id: m.user_id,
+        name: m.name,
+        sub: `发起 ¥${m.triggered_cny.toFixed(2)}`,
+        value: m.billed_cny,
+        color: m.color || '#7c8cff',
+      }))
+    }
+    if (split === 'agent') {
+      const map = new Map<string, { id: string; name: string; sub: string; value: number; color: string }>()
+      for (const s of overview.sessions) {
+        for (const a of s.agents) {
+          const cur = map.get(a.agent_id) ?? { id: a.agent_id, name: a.name, sub: `${a.owner_name} 扣费`, value: 0, color: a.color }
+          cur.value += a.cost_cny ?? 0
+          map.set(a.agent_id, cur)
+        }
+      }
+      return [...map.values()].sort((a, b) => b.value - a.value)
+    }
+    return overview.sessions.map((s) => ({
+      id: s.session_id,
+      name: s.title,
+      sub: s.repo_name || '合作房间',
+      value: s.total_cny ?? 0,
+      color: 'var(--pri)',
+    }))
+  }, [overview, split])
+
+  const maxSplit = Math.max(0.01, ...splitRows.map((r) => r.value))
+  const providers = overview?.by_provider ?? []
+  const providerSum = Math.max(0.01, providers.reduce((acc, p) => acc + p.cost_cny, 0))
+  const avgSession = overview && overview.sessions.length ? overview.total_cny / overview.sessions.length : 0
 
   return (
     <section className="view">
       <div className="page">
         <div className="page-head">
-          <div><h1>用量与费用</h1><p>大家共用同一组 API Key，费用记在房间创建人名下。金额按 LiteLLM 价格表估算。</p></div>
-          <div className="seg" role="group" aria-label="时间范围">
-            {(['week', 'month', 'all'] as UsageRange[]).map((r) => (
-              <button key={r} aria-pressed={range === r} onClick={() => setRange(r)}>{{ week: '本周', month: '本月', all: '全部' }[r]}</button>
-            ))}
+          <div>
+            <h1>账单与费用分摊</h1>
+            <p>按成员归属、Agent 与合作房间三维追踪花费，并同步各供应商实际账单。</p>
+          </div>
+          <div className="seg" role="group" aria-label="视图切换">
+            <button aria-pressed={tab === 'overview'} onClick={() => setTab('overview')}>分摊总览</button>
+            <button aria-pressed={tab === 'sessions'} onClick={() => setTab('sessions')}>会话明细</button>
+            <button aria-pressed={tab === 'bills' || tab === 'detail'} onClick={() => setTab('bills')}>供应商账单</button>
+            <button aria-pressed={tab === 'tokens'} onClick={() => setTab('tokens')}>Token 账本</button>
           </div>
         </div>
-        {err && <p className="error-text">{err}</p>}
-        {!u ? <div className="center-fill">加载中…</div> : (
+
+        {tab === 'overview' && (
           <>
-            <div className="stat-row">
-              <div className="stat-main">
-                <div className="muted" style={{ fontSize: 13, marginBottom: 10 }}>合计（预估）</div>
-                <div className="big num">{yuan(u.total_cny)}{u.team_budget_cny != null && <small>/ {yuan(u.team_budget_cny, 0)}</small>}</div>
-              </div>
-              <div className="ring-card">
-                <Ring ratio={ratio} color={ratio > 0.85 ? 'var(--warn)' : 'var(--ink)'} label={u.team_budget_cny ? `${Math.round(ratio * 100)}%` : '—'} />
-                <div><b>团队预算</b><span>{u.team_budget_cny ? `还剩 ${yuan(Math.max(0, u.team_budget_cny - u.total_cny))}` : '这个时间范围没有预算'}</span></div>
-              </div>
-              <div className="ring-card">
-                <Ring ratio={tokens ? u.tokens_in / tokens : 0} color="var(--c-gpt)" label={fmtTokens(tokens)} />
-                <div><b>tokens</b><span>其中 {tokens ? Math.round((u.tokens_in / tokens) * 100) : 0}% 是输入</span></div>
-              </div>
-            </div>
-
-            <div className="panel" style={{ marginTop: 16 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <b style={{ fontSize: 15 }}>每日费用，按模型</b><span className="faint" style={{ fontSize: 12.5 }}>单位：元</span>
-              </div>
-              <div className="chart">
-                {u.by_day.map((d, i) => {
-                  const tot = Object.values(d.by_member).reduce((a, b) => a + b, 0)
-                  const last = i === u.by_day.length - 1
-                  const every = Math.ceil(u.by_day.length / 8)
-                  return (
-                    <div key={d.date} className={`col ${last ? 'today' : ''}`} style={{ height: `${(tot / maxDay) * 100}%` }} title={`${d.date}：${yuan(tot)}`}>
-                      {memberIds.map((id) => d.by_member[id] ? <span key={id} style={{ height: `${(d.by_member[id] / (tot || 1)) * 100}%`, background: colorOf(id) }} /> : null)}
-                      {(i % every === 0 || last) && <em>{last ? '今天' : `${Number(d.date.slice(8))} 日`}</em>}
-                    </div>
-                  )
-                })}
-              </div>
-              <div className="legend">
-                {memberIds.map((id) => <span key={id}><i style={{ background: colorOf(id) }} />{who(id)?.name ?? id}</span>)}
-              </div>
-            </div>
-
-            <div className="usage-cols">
-              <div className="panel">
-                <b style={{ fontSize: 15 }}>按人</b>
-                <div style={{ marginTop: 10 }}>
-                  {u.by_user.map((p) => {
-                    const w = who(p.user_id)
-                    const r = p.limit_cny ? p.cost_cny / p.limit_cny : 0
-                    return (
-                      <div className="person-row" key={p.user_id}>
-                        {w ? <Avatar {...w} /> : <span />}
-                        <div><b>{w?.name ?? p.user_id}</b><div className="meter"><i style={{ width: `${Math.min(100, r * 100)}%`, background: r > 0.85 ? 'var(--warn)' : undefined }} /></div></div>
-                        <div className="amt num">{yuan(p.cost_cny)}<small>{p.limit_cny ? `上限 ${yuan(p.limit_cny, 0)}` : '不限'}</small></div>
-                      </div>
-                    )
-                  })}
-                </div>
-              </div>
-              <div className="panel">
-                <b style={{ fontSize: 15 }}>花费最多的房间</b>
-                <div style={{ marginTop: 10 }}>
-                  {u.by_room.map((r) => {
-                    const ratio = r.budget_cny ? r.cost_cny / r.budget_cny : 0
-                    return (
-                      <div className="person-row" key={r.room_id}>
-                        <span style={{ width: 30, height: 30, display: 'grid', placeItems: 'center', background: 'var(--paper)', borderRadius: 9 }}><ModeGlyph mode={r.mode} size={20} /></span>
-                        <div><b>{r.title}</b><div className="meter"><i style={{ width: `${Math.min(100, ratio * 100)}%`, background: ratio > 0.85 ? 'var(--warn)' : undefined }} /></div></div>
-                        <div className="amt num">{yuan(r.cost_cny)}<small>上限 {yuan(r.budget_cny, 0)}</small></div>
-                      </div>
-                    )
-                  })}
-                </div>
-                {u.by_room.filter((r) => r.budget_cny && r.cost_cny / r.budget_cny > 0.85).map((r) => (
-                  <div className="alert-line" key={r.room_id}>
-                    <Icon name="warn" style={{ flex: 'none', color: 'var(--warn)' }} />
-                    <div>「{r.title}」已用掉预算的 {Math.round((r.cost_cny / r.budget_cny) * 100)}%，到上限时会自动停止。</div>
-                  </div>
+            <div className="row" style={{ marginBottom: 14 }}>
+              <span className="faint" style={{ fontSize: 12 }}>统计口径：按 Agent 归属人扣费，同时记录发起调用方（caller_id）</span>
+              <span className="sp" />
+              <div className="seg sm" role="group">
+                {(['week', 'month', 'all'] as Range[]).map((r) => (
+                  <button key={r} aria-pressed={range === r} onClick={() => setRange(r)}>{{ week: '本周', month: '本月', all: '全部' }[r]}</button>
                 ))}
               </div>
             </div>
+
+            {err && <p className="error-text">{err}</p>}
+            {!overview && !err && <div className="center-fill" style={{ minHeight: 180 }}>正在汇总团队费用…</div>}
+
+            {overview && (
+              <>
+                <div className="bgrid">
+                  <div className="card kpi">
+                    <div className="l">本期团队总费用</div>
+                    <div className="v">{cny(overview.total_cny)}</div>
+                    <div className="dl faint">{overview.requests} 次调用</div>
+                  </div>
+                  <div className="card kpi">
+                    <div className="l">合作房间数</div>
+                    <div className="v">{overview.sessions.length}</div>
+                    <div className="dl faint">均 {cny(avgSession)} / 场</div>
+                  </div>
+                  <div className="card kpi">
+                    <div className="l">总 Token 消耗</div>
+                    <div className="v">{overview.tokens >= 1e6 ? `${(overview.tokens / 1e6).toFixed(2)}M` : `${Math.round(overview.tokens / 1000)}k`}</div>
+                    <div className="dl faint">{overview.unpriced_requests ? `${overview.unpriced_requests} 次未定价` : '全部已估价'}</div>
+                  </div>
+                  <div className="card kpi">
+                    <div className="l">缓存命中率</div>
+                    <div className="v" style={{ color: 'var(--ok)' }}>{Math.round((overview.cache_hit_ratio ?? 0) * 100)}%</div>
+                    <div className="dl faint">缓存读 {Math.round((overview.cache_read_tokens ?? 0) / 1000)}k tok</div>
+                  </div>
+                </div>
+
+                <div className="two-col">
+                  <div className="card panel-card">
+                    <div className="row">
+                      <h2 className="card-h">分摊明细</h2>
+                      <span className="sp" />
+                      <div className="seg sm" role="group">
+                        <button aria-pressed={split === 'member'} onClick={() => setSplit('member')}>按成员</button>
+                        <button aria-pressed={split === 'agent'} onClick={() => setSplit('agent')}>按 Agent</button>
+                        <button aria-pressed={split === 'session'} onClick={() => setSplit('session')}>按房间</button>
+                      </div>
+                    </div>
+                    <div className="hbar">
+                      {splitRows.map((r) => (
+                        <div key={r.id} className="hbar-row">
+                          <span className="hbar-lbl" title={`${r.name} · ${r.sub}`}>
+                            <b>{r.name}</b>
+                            <small className="faint">{r.sub}</small>
+                          </span>
+                          <span className="hbar-track"><i style={{ width: `${Math.max(4, (r.value / maxSplit) * 100)}%`, background: r.color }} /></span>
+                          <span className="hbar-num mono">{cny(r.value)}</span>
+                        </div>
+                      ))}
+                      {!splitRows.length && <p className="side-empty">当前时间范围暂无费用记录。</p>}
+                    </div>
+                  </div>
+
+                  <div className="card panel-card">
+                    <div className="row">
+                      <h2 className="card-h">多供应商分布</h2>
+                      <span className="sp" />
+                      <button className="link-pri" onClick={() => setTab('bills')}>拉取真实账单 →</button>
+                    </div>
+                    {providers.length > 0 ? (
+                      <>
+                        <div className="stack-bar">
+                          {providers.map((p) => {
+                            const meta = PROVIDER_META[p.provider_id] ?? { label: p.provider_id, color: '#7c8cff' }
+                            return <i key={p.provider_id} style={{ flex: Math.max(1, Math.round((p.cost_cny / providerSum) * 100)), background: meta.color }} title={`${meta.label}: ${cny(p.cost_cny)}`} />
+                          })}
+                        </div>
+                        <div className="legend-row">
+                          {providers.map((p) => {
+                            const meta = PROVIDER_META[p.provider_id] ?? { label: p.provider_id, color: '#7c8cff' }
+                            return <span key={p.provider_id}><i style={{ background: meta.color }} />{meta.label}</span>
+                          })}
+                        </div>
+                        <div className="prov-list">
+                          {providers.map((p) => {
+                            const meta = PROVIDER_META[p.provider_id] ?? { label: p.provider_id, color: '#7c8cff' }
+                            return (
+                              <div key={p.provider_id} className="prov-row">
+                                <b style={{ width: 88 }}>{meta.label}</b>
+                                <span className="mono">{cny(p.cost_cny)}</span>
+                                <span className="sp" />
+                                <span className="badge">{p.requests} 次 · {Math.round(p.tokens / 1000)}k tok</span>
+                              </div>
+                            )
+                          })}
+                        </div>
+                      </>
+                    ) : <p className="side-empty">暂无多供应商消耗数据。</p>}
+                  </div>
+                </div>
+              </>
+            )}
           </>
         )}
+
+        {tab === 'sessions' && <SessionCostPanel />}
+        {tab === 'bills' && <AllBillsPanel onDetail={() => setTab('detail')} />}
+        {tab === 'detail' && (
+          <>
+            <button className="link-quiet back-link" onClick={() => setTab('bills')}>
+              <Icon name="back" size={14} />返回供应商账单
+            </button>
+            <ProviderBillingPanel />
+          </>
+        )}
+        {tab === 'tokens' && <WorkbenchUsagePanel />}
       </div>
     </section>
   )

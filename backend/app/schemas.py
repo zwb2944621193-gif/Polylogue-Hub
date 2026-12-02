@@ -18,12 +18,24 @@ class Input(BaseModel):
 
 
 class Login(Input):
-    invite_code: Text
-    name: Text
+    invite_code: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=30)]
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
 
 
-class InviteInput(Input):
+InviteTtl = Annotated[int, Field(strict=True, ge=1, le=3650)] | None
+
+
+class InviteLifetime(Input):
+    ttl_days: InviteTtl = 7
+
+
+class InviteInput(InviteLifetime):
     note: str
+
+
+class InvitePatch(Input):
+    ttl_days: InviteTtl = None
+    note: str = ""
 
 
 class MemberInput(Input):

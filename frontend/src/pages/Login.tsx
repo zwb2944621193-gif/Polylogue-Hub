@@ -1,38 +1,20 @@
-import { useEffect, useRef, useState, type ClipboardEvent, type FormEvent, type KeyboardEvent } from 'react'
-import { Navigate, useNavigate } from 'react-router-dom'
+import { useRef, useState, type ClipboardEvent, type FormEvent, type KeyboardEvent } from 'react'
+import { Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { api, USE_MOCK } from '../api'
-import { BrandMark } from '../components/Icon'
-import { RoundTable, type TableSeat } from '../components/RoundTable'
+import { BrandMark, Icon } from '../components/Icon'
 import { useSession } from '../state/session'
-
-const DEMO: TableSeat[] = [
-  { id: 'a', name: 'Claude', short: 'C', color: '#C9842F', kind: 'ai' },
-  { id: 'b', name: '林', short: '林', color: '#FFD8A8', kind: 'human' },
-  { id: 'c', name: 'GPT', short: 'G', color: '#14996F', kind: 'ai' },
-  { id: 'd', name: '阿哲', short: '哲', color: '#CDE8FF', kind: 'human' },
-  { id: 'e', name: 'Gemini', short: 'Ge', color: '#3C78F0', kind: 'ai' },
-  { id: 'f', name: 'DeepSeek', short: 'D', color: '#36458F', kind: 'ai' },
-  { id: 'g', name: '小雨', short: '雨', color: '#D9F2DF', kind: 'human' },
-  { id: 'h', name: 'Qwen', short: 'Q', color: '#8659E8', kind: 'ai' },
-]
 
 export function LoginPage() {
   const { user, setUser } = useSession()
   const nav = useNavigate()
+  const { search } = useLocation()
   const [code, setCode] = useState<string[]>(Array(6).fill(''))
   const [name, setName] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
-  const [tick, setTick] = useState(0)
   const boxes = useRef<(HTMLInputElement | null)[]>([])
 
-  useEffect(() => {
-    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return
-    const t = setInterval(() => setTick((x) => x + 1), 1800)
-    return () => clearInterval(t)
-  }, [])
-
-  if (user) return <Navigate to="/rooms" replace />
+  if (user) return <Navigate to={{ pathname: '/', search }} replace />
 
   const setAt = (i: number, v: string) => {
     const ch = v.replace(/[^0-9a-z]/gi, '').slice(-1).toUpperCase()
@@ -54,12 +36,12 @@ export function LoginPage() {
     e.preventDefault()
     const c = code.join('')
     if (c.length !== 6) return setError('邀请码是 6 位')
-    if (!name.trim()) return setError('写一个你在桌上的名字')
+    if (!name.trim()) return setError('填写你在团队中的昵称')
     setBusy(true)
     setError('')
     try {
       setUser(await api.login(c, name.trim()))
-      nav('/rooms')
+      nav({ pathname: '/', search })
     } catch (err) {
       setError((err as Error).message)
     } finally {
@@ -67,37 +49,49 @@ export function LoginPage() {
     }
   }
 
-  const active = DEMO[tick % DEMO.length]
   return (
     <section className="login">
       <div className="login-art" aria-hidden>
-        <RoundTable seats={DEMO} active={active.id} w={400} h={400} r={150} t={86}
-          center={<><text x={200} y={196} textAnchor="middle" fontSize={15} fontWeight={600} fill="#1A1A1C">{active.name}</text><text x={200} y={216} textAnchor="middle" fontSize={12} fill="#8E8E95">正在发言</text></>} />
-        <p className="caption">每个座位上是一位成员：你的朋友，或是一个配置好角色的模型。轮到谁发言，谁的座位会亮起。</p>
+        <div className="login-showcase">
+          <div className="ls-head">
+            <span className="badge b-ok"><span className="dot d-ok" />多人多 Agent 协作中</span>
+            <span className="branch-pill mono"><Icon name="branch" size={12} />acme/pay-gateway · main</span>
+          </div>
+          <div className="ls-flow">
+            <div className="ls-step done"><span className="ag-box" style={{ background: '#c9744a' }}>C</span><div><b>Claude Opus</b><small>架构规划 · @委托子任务</small></div></div>
+            <div className="ls-step active"><span className="ag-box" style={{ background: '#2f8f6f' }}>X</span><div><b>Codex</b><small>独立 Worktree 编码 · +128 −31</small></div></div>
+            <div className="ls-step"><span className="ag-box" style={{ background: '#4a73d9' }}>G</span><div><b>Gemini 2.5 Pro</b><small>交叉验证审查 · 写入共享记忆</small></div></div>
+          </div>
+          <div className="ls-foot">
+            <span><Icon name="shield" size={13} />危险命令与 Git Push 审批闸门</span>
+            <span><Icon name="bolt" size={13} />费用归属透明</span>
+          </div>
+        </div>
+        <p className="caption">从「一个人和 AI 聊天」到「一支混编团队在同一个仓库里开发」：人类与各自 Agent 共处同一时间线、独立 Worktree 隔离改动、共享架构记忆。</p>
       </div>
       <form className="login-form" onSubmit={submit}>
         <BrandMark size={44} />
         <div>
           <h1>Polylogue</h1>
-          <p className="lede" style={{ marginTop: 12 }}>让几个模型和你的朋友坐在同一张桌子旁，一起把事情想清楚。</p>
+          <p className="lede" style={{ marginTop: 10 }}>多人多 Agent 合作开发工作台。使用团队邀请码登录，带上你的 Agent 加入协作房间。</p>
         </div>
         <div className="field">
-          <label htmlFor="c0">邀请码</label>
+          <label htmlFor="c0">团队邀请码</label>
           <div className="code-boxes">
             {code.map((v, i) => (
-              <input key={i} id={`c${i}`} ref={(el) => { boxes.current[i] = el }} value={v} maxLength={2} inputMode="text" autoComplete="off"
+              <input key={i} id={`c${i}`} ref={(el) => { boxes.current[i] = el }} value={v} maxLength={2} inputMode="text" autoCapitalize="characters" autoCorrect="off" spellCheck={false} autoComplete="off"
                 aria-label={`邀请码第 ${i + 1} 位`} onChange={(e) => setAt(i, e.target.value)} onKeyDown={(e) => onKey(i, e)} onPaste={onPaste} />
             ))}
           </div>
         </div>
         <div className="field" style={{ maxWidth: 320 }}>
-          <label htmlFor="nick">你在桌上的名字</label>
+          <label htmlFor="nick">你的团队昵称</label>
           <input className="input" id="nick" value={name} onChange={(e) => setName(e.target.value)} autoComplete="nickname" placeholder="例如：林" />
         </div>
-        <div className="login-error" role="alert">{error}</div>
+        {error && <div className="error-text" role="alert">{error}</div>}
         <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
-          <button className="btn btn-ink btn-lg" type="submit" disabled={busy}>{busy ? '进入中…' : '进入'}</button>
-          <span className="hint">{USE_MOCK ? '模拟模式：任意 6 位邀请码都能进入，名字填"林"即为管理员。' : '邀请码由管理员生成，6 位，大小写不敏感。'}</span>
+          <button className="btn btn-pri btn-lg" type="submit" disabled={busy}>{busy ? '进入工作台…' : '登录工作台'}</button>
+          <span className="hint">{USE_MOCK ? '演示模式：任意 6 位邀请码即可进入。' : '同一邀请码与昵称可在电脑、手机、平板多端登录，已配置的模型自动随账号同步。'}</span>
         </div>
       </form>
     </section>

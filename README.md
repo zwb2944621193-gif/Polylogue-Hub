@@ -1,89 +1,100 @@
-# Polylogue
+# Polylogue 2.0
 
-**English** | [简体中文](README.zh-CN.md)
+**多人多 Agent 合作开发工作台** —— 让团队成员与多个 AI Agent（Claude、GPT、Gemini、DeepSeek 及任意 OpenAI 兼容模型）在同一协作空间中并行开发、审阅代码、共享记忆与隔离 Worktree。
 
-A self-hosted room where several AI models and a few friends think and build together.
+---
 
-Polylogue puts models from different providers (Claude, GPT, DeepSeek, Gemini, Qwen, local Ollama models and anything else [LiteLLM](https://github.com/BerriAI/litellm) supports) at the same table as the people in your team. They take turns, review each other, argue, and can run code to check their own answers.
+## 核心特性
 
-**[Try the live demo →](https://polylogue-ai.github.io/Polylogue/)** (runs entirely in your browser with a mock backend; no API key needed. Enter any 6-character invite code; use the name `林` to log in as the admin.)
+- **多人多 Agent 实时协作**：支持多位团队成员与多个不同模型/角色的 Agent 在同一房间内并行工作，支持直发、轮流讨论、流水线、交叉审阅、辩论等多种协作流。
+- **任务分支与 Worktree 隔离**：按任务维度创建分支与隔离 Worktree，支持审批模式（高风险/推送前审批）、合并与驳回。
+- **云端账号与模型同步**：使用同一 6 位邀请码 + 昵称在电脑客户端、手机、平板登录，自动同步个人模型池、加密 API Key、角色预设、默认调用模型与房间偏好。
+- **全端适配**：桌面端专业三栏工作台 + 手机/平板抽屉式响应式网页，支持邀请码登录后的长期免密通行（`HttpOnly; Secure; SameSite=Lax` Cookie 自动续期）。
+- **本地联通节点（Node）**：支持通过 `node/agent.py` 安全配对本地仓库执行代码任务与文件协作，内置密钥脱敏与权限隔离。
+- **成本与额度治理**：支持房间预算与单 Agent 月度额度控制，以及全量用量统计。
 
-![Roundtable discussion](docs/images/roundtable.png)
+---
 
-## Features
+## 目录结构
 
-- **Four ways to collaborate**
-  - **Roundtable**: members speak in turns for several rounds, then one summarizes.
-  - **Pipeline**: a planner splits the work, executors do it, a reviewer approves or sends it back, the planner merges.
-  - **Cross-check**: the same question goes to several models in parallel; they review each other anonymously and a judge reports agreements and disagreements.
-  - **Debate**: pro and con argue; a judge scores every round and gives a verdict.
-- **Humans in the loop**: streaming output, interject at any time, @-mention a model to make it speak next, pause / interrupt / skip, steer the whole discussion.
-- **Code execution**
-  - Run HTML/JS from any message in a sandboxed iframe right in the browser.
-  - With Docker enabled, models can call a `run_code` tool to run Python, Node.js or web pages (headless Chromium + Playwright tests) in a disposable, network-less container, then continue based on the result.
-- **Cost control**: per-room budgets, per-person monthly limits, usage dashboard, cost estimates in CNY.
-- **Small-team friendly**: invite-code login, roles and system prompts per model, automatic context compression for long discussions, reconnect without losing messages.
+```text
+├── backend/              # FastAPI + SQLite + WebSocket 协作后端
+├── frontend/             # React + TypeScript + Vite 响应式前端
+├── desktop/              # Windows WebView2 桌面客户端源码（C# / PowerShell）
+├── node/                 # 本地联通节点脚本与测试
+├── deploy/               # Caddyfile、Dockerfile、上线与回滚脚本
+├── docker-compose.yml    # Docker Compose 一键编排
+├── .env.example          # 网关与域名环境变量模板
+└── LICENSE               # Apache-2.0 开源协议
+```
 
-| Cross-check | Code execution |
-|---|---|
-| ![Cross-check](docs/images/crosscheck.png) | ![Code execution](docs/images/code-run.png) |
+---
 
-## Quick start
+## 快速部署（Docker Compose）
 
-**Just the UI** (mock backend, no keys):
+### 1. 准备配置文件
+
+```bash
+cp .env.example .env
+cp deploy/backend.env.example deploy/backend.env
+```
+
+编辑 `.env`，填写你的域名、网关账号、Caddy bcrypt 密码哈希与随机 64 位 `GATEWAY_TOKEN`：
+
+```bash
+# 生成 Caddy 网关密码哈希
+docker run --rm caddy:2.11-alpine caddy hash-password --plaintext '你的强密码'
+
+# 生成 64 位随机 GATEWAY_TOKEN
+python3 -c "import secrets; print(secrets.token_hex(32))"
+```
+
+编辑 `deploy/backend.env`，填写必填的 6 位管理员邀请码 `ADMIN_INVITE_CODE`（仅支持 `A-Z`、`2-9`，排除 `0/1/O/I`）。
+
+### 2. 构建前端并启动服务
+
+```bash
+cd frontend
+npm ci
+VITE_MOCK=0 npm run build
+cd ..
+
+docker compose up -d --build
+```
+
+启动后访问 `https://你的域名`，首次输入网关账号密码与 6 位管理员邀请码即可进入工作台。
+
+---
+
+## 本地开发
+
+### 后端
+
+```bash
+cd backend
+python -m venv .venv
+# Windows: .venv\Scripts\activate
+# macOS/Linux: source .venv/bin/activate
+pip install -e .
+ADMIN_INVITE_CODE=ABCDEF uvicorn app.main:app --reload --port 8000
+```
+
+### 前端
 
 ```bash
 cd frontend
 npm install
-echo "VITE_MOCK=1" > .env
-npm run dev                    # http://localhost:5173
-```
-
-**With the real backend** (Python 3.12+):
-
-```bash
-cd backend
-python -m venv .venv && source .venv/bin/activate      # Windows: .venv\Scripts\activate
-pip install -e ".[test]"
-cp .env.example .env           # starts in fake-model mode (no keys needed, admin invite code TABLE2)
-# for real models: add your API keys, set LLM_MODE=real and change ADMIN_INVITE_CODE
-python -m uvicorn app.main:app --port 8000
-
-cd ../frontend
-echo "VITE_MOCK=0" > .env      # proxies /api and /ws to localhost:8000
 npm run dev
 ```
 
-**Code execution** (optional, needs Docker):
+---
 
-```bash
-docker build -t roundtable-sandbox backend/sandbox
-# then set SANDBOX_ENABLED=1 in backend/.env and restart the backend
-```
+## 致谢与共创者
 
-See [`backend/README.md`](backend/README.md) for all configuration options and [`SECURITY.md`](SECURITY.md) before exposing it to the internet.
+- Co-authored by **Eutopia-Nan** (`shaonan910@gmail.com`)
 
-## Project status
+---
 
-The core features work and have been tested with real models (Claude, GPT, DeepSeek). Production deployment config (docker-compose, reverse proxy, HTTPS guide) is not done yet.
+## 开源协议
 
-Next up: **connecting agents across machines**, so two people can use each other's local coding agents (Claude Code, Codex, Gemini CLI) with shared context and files. See [`docs/13-联通需求说明.md`](docs/13-联通需求说明.md).
-
-## How it was built
-
-Polylogue was built by AI models working together: Claude wrote the frontend and the interface contract, ChatGPT wrote the backend, and each reviewed the other's work. The task briefs, reviews and real-model test transcripts are kept in [`docs/`](docs/README.md). The single source of truth between frontend and backend is the [interface contract](docs/03-接口契约.md).
-
-Documentation is currently in Chinese.
-
-## Contributing
-
-See [`CONTRIBUTING.md`](CONTRIBUTING.md). If you use an AI coding assistant, point it at [`AGENTS.md`](AGENTS.md) first.
-
-## Authors
-
-- **Eutopia** ([@Eutopia-Nan](https://github.com/Eutopia-Nan))
-- **Aaron**
-
-## License
-
-[Apache License 2.0](LICENSE). Copyright 2026 Eutopia and Aaron.
+本项目基于 [Apache License 2.0](LICENSE) 开源。

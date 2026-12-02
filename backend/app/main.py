@@ -1,75 +1,82 @@
-import asyncio
-import logging
+import os
 from contextlib import asynccontextmanager
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
 
-from .api import api, seed_members
-from .auth import ApiError, new_user
+from .api import api
+from .auth import ApiError, InviteAttempts, effective_scheme, new_user, same_origin
 from .config import Settings
-from .db import Store, now
-from .llm import FakeLLM, LiteLLM, anthropic_endpoint
-from .sandbox import FakeSandbox, Sandbox
-from .ws import ws
+from .db import Store
+from .links import links
+from .workbench_api import wb
+from .workbench_state import Workbench
 
 
-def create_app(settings: Settings | None = None, llm=None, sandbox=None):
+def create_app(settings: Settings | None = None):
     @asynccontextmanager
     async def lifespan(app):
         state = app.state
         state.settings = settings or Settings.load()
+        state.invite_attempts = InviteAttempts()
         settings_now = state.settings
         db = state.db = Store(settings_now.database)
-        state.rooms = {}
+        temporary = None
+        workbench = None
         try:
+            data = os.getenv("WORKBENCH_DATA")
+            if not data and settings_now.database == ":memory:":
+                temporary = TemporaryDirectory(prefix="polylogue-workbench-")
+                data = temporary.name
+            workbench = state.workbench = Workbench(
+                db, settings_now,
+                Path(data) if data else Path(settings_now.database).resolve().parent / "workbench",
+            )
             if settings_now.fake and not db.get("settings", "fake_seeded"):
                 with db.transaction():
                     if not db.list("users"):
                         user = new_user("管理员", admin=True, monthly_limit=settings_now.monthly_user_limit)
                         db.put("users", user["id"], user)
                         db.put("settings", "seed_admin", user["id"])
-                    if not db.list("members"):
-                        seed_members(db)
                     db.put("settings", "fake_seeded", True)
-            with db.transaction():
-                for record in db.list("rooms"):
-                    if record["status"] in {"running", "paused"}:
-                        saved = db.get("room_states", record["id"])
-                        saved.update(status="error", speaker_id=None, next_speaker_id=None)
-                        db.put("room_states", record["id"], saved)
-                        db.put("rooms", record["id"], dict(record, status="error", updated_at=now().isoformat()))
-                    for message in db.messages(record["id"]):
-                        if message["streaming"]:
-                            if message["kind"] == "run":
-                                message["meta"]["run"].update(status="cancelled", stderr="后端重启，运行已终止")
-                                message["content"] = "后端重启，运行已终止。"
-                            db.put_message(dict(message, streaming=False, interrupted=True))
-            state.llm = llm if llm is not None else (FakeLLM(delay=settings_now.fake_delay) if settings_now.fake
-                                                     else LiteLLM(settings_now.usd_cny_rate))
-            state.sandbox = sandbox if sandbox is not None else (
-                FakeSandbox(settings_now) if settings_now.fake else Sandbox(settings_now)
-            )
-            await state.sandbox.start()
-            if isinstance(state.llm, LiteLLM):
-                logging.getLogger("uvicorn.error").info("Anthropic API：%s", anthropic_endpoint())
             yield
         finally:
-            await asyncio.gather(*(runtime.stop() for runtime in state.rooms.values()), return_exceptions=True)
+            if workbench is not None:
+                await workbench.stop()
             db.close()
+            if temporary is not None:
+                temporary.cleanup()
 
     app = FastAPI(title="Polylogue", lifespan=lifespan)
+
+    @app.middleware("http")
+    async def protect_api(request: Request, call_next):
+        if not request.url.path.startswith("/api/"):
+            return await call_next(request)
+        origin = request.headers.get("origin")
+        scheme = effective_scheme(request.headers, request.url.scheme, request.app.state.settings.secure_cookie)
+        if request.method not in {"GET", "HEAD", "OPTIONS"} and origin is not None and not same_origin(
+            origin, request.headers.get("host"), scheme
+        ):
+            response = failure(403, "invalid_origin", "请求来源与当前站点不一致")
+        else:
+            response = await call_next(request)
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
 
     @app.exception_handler(ApiError)
     async def api_error(_request: Request, exc: ApiError):
         return failure(exc.status, exc.code, exc.message)
 
     @app.exception_handler(RequestValidationError)
-    async def invalid_request(_request: Request, exc: RequestValidationError):
-        field = "、".join(".".join(str(part) for part in item["loc"][1:]) for item in exc.errors())
-        return failure(400, "invalid_request", f"请求字段无效：{field}")
+    async def invalid_request(request: Request, _exc: RequestValidationError):
+        path = request.url.path
+        status = 422 if path == "/api/role-presets" or path.startswith("/api/role-presets/") else 400
+        return failure(status, "invalid_request", "请求字段无效")
 
     @app.exception_handler(HTTPException)
     async def http_error(_request: Request, exc: HTTPException):
@@ -82,7 +89,8 @@ def create_app(settings: Settings | None = None, llm=None, sandbox=None):
         return failure(500, "internal_error", "服务器暂时无法处理请求")
 
     app.include_router(api)
-    app.include_router(ws)
+    app.include_router(links)
+    app.include_router(wb)
     return app
 
 

@@ -88,13 +88,14 @@ class LLM(Protocol):
 
 
 class LiteLLM:
-    def __init__(self, usd_cny_rate: Decimal) -> None:
+    def __init__(self, usd_cny_rate: Decimal, relay_models=None) -> None:
         if not usd_cny_rate.is_finite() or usd_cny_rate <= 0:
             raise ValueError("USD_CNY_RATE 必须是大于零的数字")
         import litellm
 
         litellm.suppress_debug_info = True
         self.usd_cny_rate = usd_cny_rate
+        self.relay_models = relay_models or {}
         self.checks: dict[str, bool] = {}
         self.provider_checks: dict[str, bool] = {}
         self.tool_capabilities: dict[str, bool] = {}
@@ -105,6 +106,9 @@ class LiteLLM:
         self.provider_checks[model.partition("/")[0]] = available
 
     def provider_available(self, model, provider):
+        if provider == "relay":
+            route = self.relay_models.get(model)
+            return bool(route and getenv(route.key_env) and self.checks.get(model) is not False)
         checked = self.provider_checks.get(provider)
         if provider in {"ollama", "ollama_chat"}:
             return checked is True
@@ -118,6 +122,8 @@ class LiteLLM:
             return False
 
     def supports_tools(self, model):
+        if model in self.relay_models:
+            return False
         if model.partition("/")[0] in {"ollama", "ollama_chat"}:
             # Ollama capability discovery contacts the local service. Use TOOL_MODELS to opt in.
             return False
@@ -153,7 +159,7 @@ class LiteLLM:
             )
         except Exception:
             cost = None  # Unknown pricing is distinct from a zero-cost call.
-        return Usage(tokens_in, tokens_out, cost)
+        return Usage(tokens_in, tokens_out, None if model in self.relay_models else cost)
 
     def count_tokens(self, model, messages):
         import litellm
@@ -169,6 +175,8 @@ class LiteLLM:
         for member in members:
             try:
                 model = member.model
+                if model in self.relay_models:
+                    continue
                 checked = self.checks.get(model)
                 if checked is False or (model.startswith(("ollama/", "ollama_chat/")) and checked is not True):
                     continue
@@ -195,7 +203,14 @@ class LiteLLM:
 
         async def iterate(result: ChatStream) -> AsyncGenerator[str, None]:
             options = {"max_tokens": max_tokens} if max_tokens is not None else {}
-            if supports_temperature(model):
+            route = self.relay_models.get(model)
+            requested_model = model
+            if model.startswith("relay/"):
+                if route is None or not (key := getenv(route.key_env)):
+                    raise ValueError("该中转模型未配置 API Key")
+                requested_model = "openai/" + route.model
+                options.update(api_base=route.api_base.rstrip("/"), api_key=key)
+            if not route and supports_temperature(model):
                 options["temperature"] = temperature
             if model == "deepseek/deepseek-flash":
                 # Use the provider's direct-answer mode for this model.
@@ -208,7 +223,7 @@ class LiteLLM:
             parts: list[str] = []
             try:
                 response = await litellm.acompletion(
-                    model=model, messages=messages,
+                    model=requested_model, messages=messages,
                     stream=True, stream_options={"include_usage": True}, drop_params=True, **options,
                 )
             except Exception:
@@ -288,7 +303,7 @@ class LiteLLM:
                             except Exception:
                                 # Keep the best available counts without masking a stream error.
                                 pass
-                            result.usage = Usage(tokens_in, tokens_out, cost)
+                            result.usage = Usage(tokens_in, tokens_out, None if route else cost)
 
         return ChatStream(iterate)
 
