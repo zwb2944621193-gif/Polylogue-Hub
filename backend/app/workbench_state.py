@@ -9,6 +9,7 @@ from weakref import WeakValueDictionary
 
 from .auth import ApiError
 from .db import new_id, now
+from .permissions import can, user_role
 from .workbench_billing import agent_month_cost, estimate_cny, pricing_snapshot, session_spend
 from .workbench_extensions import assigned_skills, skill_instructions
 from .workbench_files import UPLOAD_LIMIT, analyze, record
@@ -55,13 +56,17 @@ def can_call_agent(room, agent, uid):
     ))
 
 
-def can_decide_approval(room, item, uid):
-    return uid == room["owner_id"] or uid == item.get("owner_id")
+def can_decide_approval(room, item, actor, db=None):
+    user = actor if isinstance(actor, dict) else (db.get("users", actor) if db else {"id": actor, "role": "member"})
+    if not user:
+        return False
+    return can(user, "approval.decide", room=room, approval=item)
 
 
-def approval_view(room, item, uid):
+def approval_view(room, item, actor, db=None):
+    uid = actor["id"] if isinstance(actor, dict) else actor
     row = public(item)
-    if not can_decide_approval(room, item, uid) and uid != item["requested_by"]:
+    if not can_decide_approval(room, item, actor, db=db) and uid != item["requested_by"]:
         row.update(command="", detail="", decision_note=None, node_name="")
     return row
 
@@ -118,6 +123,10 @@ def public(value):
     return result
 
 
+def public_post(value):
+    return {"mentioned_user_ids": [], **public(value)}
+
+
 class Workbench:
     def __init__(self, db, settings, data):
         self.db, self.settings = db, settings
@@ -125,6 +134,7 @@ class Workbench:
         self.data.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.vault = Vault(self.data, settings.database == ":memory:")
         self.sockets = {}
+        self.user_sockets = {}
         self.running = {}
         self.live_tasks = {}
         self.background = set()
@@ -134,6 +144,7 @@ class Workbench:
         self.routing_workers = asyncio.Semaphore(2)
         self.account_bills = {}
         self.budget_locks = WeakValueDictionary()
+        self.test_runner = None  # Optional injectable runner(tree: Path, cmd: str) -> (bool, str)
         with db.transaction():
             for agent in db.list("wb_agents"):
                 credential = agent.get("credential") or {}
@@ -213,7 +224,8 @@ class Workbench:
         return [public(w) for w in reversed(self.rows("wb_worktrees", rid))]
 
     def approvals(self, room, uid):
-        items = [approval_view(room, a, uid) for a in self.rows("wb_approvals", room["id"])]
+        user = self.db.get("users", uid) if isinstance(uid, str) else uid
+        items = [approval_view(room, a, user or uid, db=self.db) for a in self.rows("wb_approvals", room["id"])]
         return sorted(items, key=lambda a: (0 if a.get("status") == "pending" else 1, a.get("created_at", "")), reverse=False)
 
     def events(self, rid):
@@ -267,7 +279,7 @@ class Workbench:
 
     def projections(self, room, uid):
         rid = room["id"]
-        return [[public(self.live_tasks.get(v["id"], v) if c == "wb_tasks" else v)
+        return [[(public_post if c == "wb_posts" else public)(self.live_tasks.get(v["id"], v) if c == "wb_tasks" else v)
                  for v in self.rows(c, rid) if visible(v, uid)]
                 for c in ("wb_posts", "wb_tasks", "wb_files")]
 
@@ -282,6 +294,7 @@ class Workbench:
             user = self.db.get("users", mid)
             if user:
                 members.append(dict(user_id=mid, name=user["name"], short=user["short"], color=user["color"],
+                                    username=user.get("username"), disabled=bool(user.get("disabled")),
                                     role="owner" if mid == room["owner_id"] else "member", online=mid in online,
                                     **({"joined_at": room["joined_at"][mid]} if mid in room.get("joined_at", {}) else {})))
         agents = []
@@ -312,6 +325,9 @@ class Workbench:
             repo_url=safe_repo_url(room.get("repo_url", "")),
             repo_name=room.get("repo_name") or derive_repo_name(room.get("repo_url", "")),
             base_branch=room.get("base_branch") or "main",
+            server_repo_configured=bool(room.get("mirror_repo_path")),
+            test_command=room.get("test_command") or "",
+            push_enabled=bool(room.get("push_enabled")),
             budget_cny=budget_cny,
             cost_cny=cost_cny,
             budget_warning=budget_warning,
@@ -367,7 +383,51 @@ class Workbench:
         self.send(rid, lambda uid: dict(type="session", session=self.session(room, uid)))
 
     def emit(self, room, type_, item):
-        self.send(room["id"], {"type": type_, type_: public(item)}, lambda uid: visible(item, uid))
+        payload = public_post(item) if type_ == "post" else public(item)
+        self.send(room["id"], {"type": type_, type_: payload}, lambda uid: visible(item, uid))
+
+    def notify_user(self, uid: str, event: dict):
+        for queue in tuple(self.user_sockets.get(uid, ())):
+            if queue.full():
+                while not queue.empty():
+                    queue.get_nowait()
+            queue.put_nowait(event)
+        for rid, listeners in tuple(self.sockets.items()):
+            for queue, listener_uid in tuple(listeners.items()):
+                if listener_uid == uid:
+                    if not queue.full():
+                        queue.put_nowait(event)
+
+    def notify_admins(self, event: dict):
+        for user in self.db.list("users"):
+            if user_role(user) in ("owner", "admin") and not user.get("disabled"):
+                self.notify_user(user["id"], event)
+
+    def disconnect_user(self, uid: str):
+        for queue in tuple(self.user_sockets.get(uid, ())):
+            while not queue.empty():
+                queue.get_nowait()
+            queue.put_nowait(None)
+        for rid, listeners in tuple(self.sockets.items()):
+            for queue, listener_uid in tuple(listeners.items()):
+                if listener_uid == uid:
+                    while not queue.empty():
+                        queue.get_nowait()
+                    queue.put_nowait(None)
+
+    def on_candidate_verified(self, room: dict, wt: dict, run: dict, mirror: Path | None):
+        from .review_conclusions import evaluate_stale_conclusions
+
+        target_sha = run.get("candidate_sha") or run.get("head_sha")
+        if not target_sha:
+            return
+        evaluate_stale_conclusions(
+            self,
+            room,
+            new_sha=target_sha,
+            repo=mirror,
+            changed_apis=wt.get("intent_changes") or [],
+        )
 
     def path(self, entry):
         return self.data / (entry["id"] + ".blob")

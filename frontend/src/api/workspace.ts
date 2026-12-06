@@ -61,7 +61,7 @@ export interface WorkspaceApi {
   session(id: string): Promise<Session>
   renameSession(id: string, title: string): Promise<Session>
   updateSession(id: string, patch: SessionPatchInput): Promise<Session>
-  deleteSession(id: string): Promise<void>
+  deleteSession(id: string, confirmPassword?: string): Promise<void>
   joinSession(code: string): Promise<Session>
   createInvite(sessionId: string): Promise<SessionInvite>
   removeMember(sessionId: string, userId: string): Promise<Session>
@@ -142,12 +142,20 @@ function connect(sessionId: string, opts: { onEvent(e: SessionEvent): void; onSt
 
 export const httpWorkspace: WorkspaceApi = {
   presets: () => req('GET', '/api/providers'),
-  preferences: () => req<UserPreferences>('GET', '/api/preferences').catch(() => ({ default_agent_ids: [], session_flows: {}, session_targets: {} })),
-  savePreferences: (patch) => req<UserPreferences>('PATCH', '/api/preferences', patch).catch(() => ({
-    default_agent_ids: patch.default_agent_ids ?? [],
-    session_flows: patch.session_flows ?? {},
-    session_targets: patch.session_targets ?? {},
-  })),
+  preferences: () => req<UserPreferences>('GET', '/api/preferences')
+    .then((p) => ({
+      default_agent_ids: p.default_agent_ids ?? [],
+      session_flows: p.session_flows ?? {},
+      session_targets: p.session_targets ?? {},
+      pinned_session_ids: p.pinned_session_ids ?? [],
+    })),
+  savePreferences: (patch) => req<UserPreferences>('PATCH', '/api/preferences', patch)
+    .then((p) => ({
+      default_agent_ids: p.default_agent_ids ?? [],
+      session_flows: p.session_flows ?? {},
+      session_targets: p.session_targets ?? {},
+      pinned_session_ids: p.pinned_session_ids ?? [],
+    })),
   agents: () => req('GET', '/api/agents'),
   createAgent: (input) => req('POST', '/api/agents', input),
   updateAgent: (id, patch) => req('PATCH', `/api/agents/${enc(id)}`, patch),
@@ -163,7 +171,7 @@ export const httpWorkspace: WorkspaceApi = {
   session: (id) => req('GET', `/api/sessions/${enc(id)}`),
   renameSession: (id, title) => req('PATCH', `/api/sessions/${enc(id)}`, { title }),
   updateSession: (id, patch) => req('PATCH', `/api/sessions/${enc(id)}`, patch),
-  deleteSession: (id) => req('DELETE', `/api/sessions/${enc(id)}`),
+  deleteSession: (id, confirmPassword) => req('DELETE', `/api/sessions/${enc(id)}${confirmPassword ? '?confirm=true' : ''}`, confirmPassword ? { confirm_password: confirmPassword } : undefined),
   joinSession: (code) => req('POST', '/api/sessions/join', { code }),
   createInvite: (id) => req('POST', `/api/sessions/${enc(id)}/invites`),
   removeMember: (id, userId) => req('DELETE', `/api/sessions/${enc(id)}/members/${enc(userId)}`),

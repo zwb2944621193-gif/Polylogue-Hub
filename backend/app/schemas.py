@@ -17,12 +17,48 @@ class Input(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-class Login(Input):
+class RegisterInput(Input):
     invite_code: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=30)]
+    username: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
+    password: str
+    confirm_password: str | None = None
+
+
+class Login(Input):
+    # Supports both new (username + password) and legacy (invite_code + name) login.
+    username: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)] | None = None
+    password: str | None = None
+    invite_code: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=30)] | None = None
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)] | None = None
+
+
+class MigrateAccountInput(Input):
+    username: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
+    password: str
+    confirm_password: str | None = None
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)] | None = None
+
+
+class ProfilePatch(Input):
     name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
 
 
+class ChangePasswordInput(Input):
+    current_password: str
+    new_password: str
+    confirm_password: str | None = None
+
+
+class ResetPasswordInput(Input):
+    username: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)] | None = None
+    reset_code: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)]
+    new_password: str
+    confirm_password: str | None = None
+
+
 InviteTtl = Annotated[int, Field(strict=True, ge=1, le=3650)] | None
+InviteMaxUses = Annotated[int, Field(strict=True, ge=1, le=100000)] | None
 
 
 class InviteLifetime(Input):
@@ -30,12 +66,40 @@ class InviteLifetime(Input):
 
 
 class InviteInput(InviteLifetime):
-    note: str
+    note: str = ""
+    max_uses: InviteMaxUses = 1
 
 
 class InvitePatch(Input):
     ttl_days: InviteTtl = None
     note: str = ""
+    max_uses: InviteMaxUses = None
+
+
+class ReauthInput(Input):
+    confirm_password: str | None = None
+    passkey_assertion: dict | None = None
+
+
+class RoleChangeInput(ReauthInput):
+    role: Literal["admin", "member"]
+
+
+class OwnerTransferInput(ReauthInput):
+    target_user_id: Annotated[str, StringConstraints(min_length=1, max_length=100)]
+
+
+class DeleteUserInput(ReauthInput):
+    pass
+
+
+class UserBudgetPatch(Input):
+    monthly_limit_cny: Annotated[float, Field(ge=0, le=1_000_000)] | None = None
+
+
+class TeamBudgetPatch(Input):
+    team_budget_cny: Annotated[float, Field(ge=0, le=10_000_000)] | None = None
+    per_user_limit_cny: Annotated[float, Field(ge=0, le=1_000_000)] | None = None
 
 
 class MemberInput(Input):
