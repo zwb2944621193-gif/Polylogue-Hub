@@ -123,6 +123,10 @@ def public(value):
     return result
 
 
+def public_post(value):
+    return {"mentioned_user_ids": [], **public(value)}
+
+
 class Workbench:
     def __init__(self, db, settings, data):
         self.db, self.settings = db, settings
@@ -275,7 +279,7 @@ class Workbench:
 
     def projections(self, room, uid):
         rid = room["id"]
-        return [[public(self.live_tasks.get(v["id"], v) if c == "wb_tasks" else v)
+        return [[(public_post if c == "wb_posts" else public)(self.live_tasks.get(v["id"], v) if c == "wb_tasks" else v)
                  for v in self.rows(c, rid) if visible(v, uid)]
                 for c in ("wb_posts", "wb_tasks", "wb_files")]
 
@@ -290,6 +294,7 @@ class Workbench:
             user = self.db.get("users", mid)
             if user:
                 members.append(dict(user_id=mid, name=user["name"], short=user["short"], color=user["color"],
+                                    username=user.get("username"), disabled=bool(user.get("disabled")),
                                     role="owner" if mid == room["owner_id"] else "member", online=mid in online,
                                     **({"joined_at": room["joined_at"][mid]} if mid in room.get("joined_at", {}) else {})))
         agents = []
@@ -378,7 +383,8 @@ class Workbench:
         self.send(rid, lambda uid: dict(type="session", session=self.session(room, uid)))
 
     def emit(self, room, type_, item):
-        self.send(room["id"], {"type": type_, type_: public(item)}, lambda uid: visible(item, uid))
+        payload = public_post(item) if type_ == "post" else public(item)
+        self.send(room["id"], {"type": type_, type_: payload}, lambda uid: visible(item, uid))
 
     def notify_user(self, uid: str, event: dict):
         for queue in tuple(self.user_sockets.get(uid, ())):

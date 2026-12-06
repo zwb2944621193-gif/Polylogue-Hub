@@ -67,13 +67,6 @@ export interface TeamBudgets {
   per_user_limit_cny: number | null
 }
 
-export interface GlobalSettings {
-  default_model: string
-  egress_whitelist: string[]
-  compliance_strict: boolean
-  high_cost_modes_enabled: boolean
-}
-
 export interface AuditLogItem {
   id: string
   at: string
@@ -477,6 +470,8 @@ export interface SessionAgent {
 export interface SessionMember {
   user_id: string
   name: string
+  username?: string | null
+  disabled?: boolean
   short: string
   color: string
   role: 'owner' | 'member'
@@ -820,6 +815,7 @@ export interface Post {
   attachments: AttachmentRoute[]
   handoff_task_id: string | null
   client_id?: string | null
+  mentioned_user_ids?: string[]
 }
 
 export type TaskStatus = 'waiting' | 'queued' | 'running' | 'done' | 'failed' | 'cancelled'
@@ -924,6 +920,7 @@ export type UserEvent =
   | { type: 'private_verify_completed'; verification: PrivateVerification }
   | { type: 'review_stale'; session_id: string; conclusion: ReviewConclusion; reason: ReviewStaleReason }
   | { type: 'intent_conflict'; session_id: string; conflicts: { worktree_a_id: string; worktree_b_id: string; matches: ComboConflictMatch[] }[] }
+  | { type: 'mention'; session_id: string; post_id: string; author_id: string; author_name: string; mentioned_user_ids: string[]; preview: string; created_at: string }
 
 /* ---------- 高级设置 ---------- */
 
@@ -931,6 +928,7 @@ export interface UserPreferences {
   default_agent_ids: string[]
   session_flows: Record<string, Flow>
   session_targets: Record<string, string[]>
+  pinned_session_ids: string[]
 }
 
 export interface UserDirectoryEntry {

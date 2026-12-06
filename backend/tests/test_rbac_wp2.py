@@ -158,11 +158,6 @@ class RBACWP2Tests(TestCase):
         self.assertFalse(can(admin, "approval.decide", room=room_without_admin, approval=ap))
 
         # System & Audit
-        self.assertTrue(can(owner, "settings.update_global"))
-        self.assertFalse(can(admin, "settings.update_global"))
-        self.assertTrue(can(admin, "settings.view_global"))
-        self.assertFalse(can(member, "settings.view_global"))
-
         self.assertTrue(can(owner, "audit.view_all"))
         self.assertTrue(can(admin, "audit.view_all"))
         self.assertFalse(can(member, "audit.view_all"))
@@ -229,18 +224,17 @@ class RBACWP2Tests(TestCase):
         self.assertNotEqual(rot.json()["code"], "TABLE2")
 
     def test_guardrails_reauth_instant_revoke_ws_and_owner_transfer(self):
-        # Sensitive ops require reauth
-        self.assertEqual(self._req("PATCH", "/api/admin/settings", self.owner, json={"default_model": "gpt-5"}).status_code, 403)
+        # Global settings endpoints have been removed (A3)
+        self.assertEqual(self._req("GET", "/api/admin/settings", self.owner).status_code, 404)
+        self.assertEqual(self._req("GET", "/api/admin/settings", self.admin).status_code, 404)
         self.assertEqual(self._req("PATCH", "/api/admin/settings", self.owner,
-                                   json={"default_model": "gpt-5", "confirm_password": "Wrong99"}).status_code, 403)
-        ok_set = self._req("PATCH", "/api/admin/settings", self.owner,
-                           json={"default_model": "gpt-5", "confirm_password": "OwnerPass99"})
-        self.assertEqual(ok_set.status_code, 200)
-        self.assertEqual(ok_set.json()["default_model"], "gpt-5")
-        # Admin can read but not update global settings
-        self.assertEqual(self._req("GET", "/api/admin/settings", self.admin).status_code, 200)
-        self.assertEqual(self._req("PATCH", "/api/admin/settings", self.admin,
-                                   json={"default_model": "x", "confirm_password": "AdminPass99"}).status_code, 403)
+                                   json={"default_model": "gpt-5", "confirm_password": "OwnerPass99"}).status_code, 404)
+
+        # Sensitive ops require reauth (e.g. role change)
+        self.assertEqual(self._req("PUT", f"/api/admin/users/{self.admin['id']}/role", self.owner,
+                                   json={"role": "member"}).status_code, 403)
+        self.assertEqual(self._req("PUT", f"/api/admin/users/{self.admin['id']}/role", self.owner,
+                                   json={"role": "member", "confirm_password": "Wrong99"}).status_code, 403)
 
         # Owner cannot be disabled or deleted
         self.assertEqual(self._req("POST", f"/api/admin/users/{self.owner['id']}/disable", self.admin).status_code, 403)

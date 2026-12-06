@@ -142,12 +142,20 @@ function connect(sessionId: string, opts: { onEvent(e: SessionEvent): void; onSt
 
 export const httpWorkspace: WorkspaceApi = {
   presets: () => req('GET', '/api/providers'),
-  preferences: () => req<UserPreferences>('GET', '/api/preferences').catch(() => ({ default_agent_ids: [], session_flows: {}, session_targets: {} })),
-  savePreferences: (patch) => req<UserPreferences>('PATCH', '/api/preferences', patch).catch(() => ({
-    default_agent_ids: patch.default_agent_ids ?? [],
-    session_flows: patch.session_flows ?? {},
-    session_targets: patch.session_targets ?? {},
-  })),
+  preferences: () => req<UserPreferences>('GET', '/api/preferences')
+    .then((p) => ({
+      default_agent_ids: p.default_agent_ids ?? [],
+      session_flows: p.session_flows ?? {},
+      session_targets: p.session_targets ?? {},
+      pinned_session_ids: p.pinned_session_ids ?? [],
+    })),
+  savePreferences: (patch) => req<UserPreferences>('PATCH', '/api/preferences', patch)
+    .then((p) => ({
+      default_agent_ids: p.default_agent_ids ?? [],
+      session_flows: p.session_flows ?? {},
+      session_targets: p.session_targets ?? {},
+      pinned_session_ids: p.pinned_session_ids ?? [],
+    })),
   agents: () => req('GET', '/api/agents'),
   createAgent: (input) => req('POST', '/api/agents', input),
   updateAgent: (id, patch) => req('PATCH', `/api/agents/${enc(id)}`, patch),

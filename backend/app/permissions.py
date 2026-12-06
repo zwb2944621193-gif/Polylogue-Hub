@@ -170,14 +170,6 @@ def _approval_decide(user, role, ctx):
     return False
 
 
-def _settings_view_global(user, role, _ctx):
-    return role in ("owner", "admin")
-
-
-def _settings_update_global(user, role, _ctx):
-    return role == "owner"
-
-
 def _audit_view_all(user, role, _ctx):
     return role in ("owner", "admin")
 
@@ -234,8 +226,6 @@ PERMISSION_TABLE = {
     # Approvals
     "approval.decide": _approval_decide,
     # System & Audit
-    "settings.view_global": _settings_view_global,
-    "settings.update_global": _settings_update_global,
     "audit.view_all": _audit_view_all,
     "audit.view_own": _audit_view_own,
     "audit.export": _audit_export,

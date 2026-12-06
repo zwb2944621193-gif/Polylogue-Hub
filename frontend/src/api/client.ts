@@ -2,7 +2,6 @@ import type {
   AdminCodeInfo,
   AuditLogItem,
   AuthSession,
-  GlobalSettings,
   Invite,
   InviteTtl,
   OwnerTransferPending,
@@ -54,7 +53,7 @@ export interface Api {
   changePassword(input: { current_password: string; new_password: string; confirm_password?: string }): Promise<{ ok: boolean; revoked_other_sessions: number }>
   resetPassword(input: { username?: string; reset_code: string; new_password: string; confirm_password?: string }): Promise<{ ok: boolean; user_id: string; username?: string | null }>
 
-  /* WP2: 邀请码、成员、两级管理员、转让、预算、全局设置、审计 */
+  /* WP2: 邀请码、成员、两级管理员、转让、预算、审计 */
   users(): Promise<UserDirectoryEntry[]>
   adminUsers(): Promise<User[]>
   invites(): Promise<Invite[]>
@@ -78,8 +77,6 @@ export interface Api {
 
   teamBudgets(): Promise<TeamBudgets>
   updateTeamBudgets(patch: Partial<TeamBudgets>): Promise<TeamBudgets>
-  globalSettings(): Promise<GlobalSettings>
-  updateGlobalSettings(patch: Partial<GlobalSettings> & { confirm_password: string }): Promise<GlobalSettings>
   auditLogs(limit?: number): Promise<AuditLogItem[]>
   exportAuditLogs(format: 'json' | 'csv'): Promise<{ filename: string; content: string; mime: string }>
 
@@ -184,8 +181,6 @@ export const httpApi: Api = {
 
   teamBudgets: () => req('GET', '/api/admin/budgets'),
   updateTeamBudgets: (patch) => req('PATCH', '/api/admin/budgets', patch),
-  globalSettings: () => req('GET', '/api/admin/settings'),
-  updateGlobalSettings: (patch) => req('PATCH', '/api/admin/settings', patch),
   auditLogs: (limit = 200) => req('GET', `/api/audit-logs?limit=${limit}`),
   exportAuditLogs: async (format) => {
     const res = await fetch(apiUrl(`/api/audit-logs/export?format=${format}`), { credentials: 'include' })

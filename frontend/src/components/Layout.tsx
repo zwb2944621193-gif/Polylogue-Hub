@@ -7,21 +7,37 @@ import { useWorkspace } from '../state/workspace'
 import { Avatar } from './Avatar'
 import { BrandMark, Icon } from './Icon'
 import { PollyAssistant } from './PollyAssistant'
+import { RoomActions } from './RoomActions'
+import { useDrawerSwipe } from './useDrawerSwipe'
 
 const ROLE_TAG = { owner: '主管理员', admin: '授权管理员', member: '团队成员' }
+/** 「团队管理」手风琴折叠状态：默认展开，随本机浏览器记忆 */
+const SIDE_ADMIN_KEY = 'polylogue.sideAdminOpen.v1'
 
 export function Layout() {
   const { user, setUser, unreadCount, pendingTransfer } = useSession()
   const { resolved, setPref } = useTheme()
-  const { sessions } = useWorkspace()
+  const { sessions, prefs } = useWorkspace()
   const [open, setOpen] = useState(false)
+  const sidebarSwipe = useDrawerSwipe('left', () => setOpen(false))
+  const [adminOpen, setAdminOpen] = useState(() => {
+    try { return localStorage.getItem(SIDE_ADMIN_KEY) !== '0' } catch { return true }
+  })
   const [inputFocused, setInputFocused] = useState(false)
   const nav = useNavigate()
   const loc = useLocation()
   const p = loc.pathname
   const inBench = p.startsWith('/s/')
-  const recent = sessions.slice(0, 8)
+  // 置顶房间固定在前面，其余保持后端返回顺序（新近活跃在前）
+  const pinnedIds = new Set(prefs.pinned_session_ids)
+  const pinnedRooms = sessions.filter((s) => pinnedIds.has(s.id))
+  const recent = [...pinnedRooms, ...sessions.filter((s) => !pinnedIds.has(s.id)).slice(0, Math.max(0, 8 - pinnedRooms.length))]
   const isAdmin = user?.role === 'owner' || user?.role === 'admin'
+  const toggleAdmin = () => setAdminOpen((v) => {
+    const next = !v
+    try { localStorage.setItem(SIDE_ADMIN_KEY, next ? '1' : '0') } catch { /* 隐私模式忽略 */ }
+    return next
+  })
 
   const reviewTodo = sessions.reduce((acc, s) => acc + (s.pending_approvals ?? 0), 0)
   const noticeBadge = unreadCount + (pendingTransfer?.to_user_id === user?.id ? 1 : 0)
@@ -41,6 +57,30 @@ export function Layout() {
     }
   }, [])
 
+  useEffect(() => {
+    const viewport = window.visualViewport
+    if (!viewport) return
+    const style = document.documentElement.style
+    const syncViewport = () => {
+      if (viewport.scale === 1) {
+        style.setProperty('--mobile-height', `${viewport.height}px`)
+        style.setProperty('--mobile-bottom', `${Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop)}px`)
+      } else {
+        style.removeProperty('--mobile-height')
+        style.removeProperty('--mobile-bottom')
+      }
+    }
+    syncViewport()
+    viewport.addEventListener('resize', syncViewport)
+    viewport.addEventListener('scroll', syncViewport)
+    return () => {
+      viewport.removeEventListener('resize', syncViewport)
+      viewport.removeEventListener('scroll', syncViewport)
+      style.removeProperty('--mobile-height')
+      style.removeProperty('--mobile-bottom')
+    }
+  }, [])
+
   const title = p === '/' ? '任务'
     : inBench ? '协作工作台'
       : p.startsWith('/reviews') ? '审阅'
@@ -48,19 +88,21 @@ export function Layout() {
           : p.startsWith('/admin/invites') ? '邀请码管理'
             : p.startsWith('/admin/members') ? '成员与角色'
               : p.startsWith('/admin/audit') ? '审计日志'
-                : p.startsWith('/admin/settings') ? '全局设置'
-                  : p.startsWith('/transfer-owner') ? '主管理员转让'
-                    : p.startsWith('/extensions') ? 'MCP 与技能'
-                      : p.startsWith('/agents') ? '团队 Agent 池'
-                        : p.startsWith('/agent-map') ? 'Agent 地图'
-                        : p.startsWith('/usage') ? '账单与用量' : '我的与设置'
+                : p.startsWith('/transfer-owner') ? '主管理员转让'
+                  : p.startsWith('/extensions') ? 'MCP 与技能'
+                    : p.startsWith('/agents') ? '团队 Agent 池'
+                      : p.startsWith('/agent-map') ? 'Agent 地图'
+                      : p.startsWith('/usage') ? '账单与用量' : '我的与设置'
 
   const showBottomNav = !inBench && !inputFocused
 
   return (
     <div className={`app desk ${inBench ? 'in-bench' : ''} ${showBottomNav ? 'has-bnav' : ''}`}>
       {/* 电脑端 232px 侧边栏 / 平板端 80px 导航栏 */}
-      <aside className={`sidebar ${open ? 'open' : ''}`} onClick={(e) => { if ((e.target as HTMLElement).closest('a')) setOpen(false) }}>
+      <aside id="main-sidebar" aria-label="主导航" className={`sidebar ${open ? 'open' : ''}`}
+        onClick={(e) => { if ((e.target as Element).closest('a')) setOpen(false) }}
+        onKeyDown={(e) => { if (e.key === 'Escape') setOpen(false) }}
+        {...sidebarSwipe}>
         <div className="brand">
           <BrandMark />
           <div className="rail-hide">
@@ -104,29 +146,32 @@ export function Layout() {
           <span className="nav-lbl">我的</span>
         </NavLink>
 
-        {/* 管理分组：仅 owner / admin 可见，普通成员不渲染入口 */}
+        {/* 管理分组：仅 owner / admin 可见；可折叠手风琴，折叠状态写入 localStorage。
+            审计日志不再占侧栏，统一收纳到「我的」页管理区。 */}
         {isAdmin && (
           <>
-            <div className="side-group rail-hide">
-              <span>团队管理</span>
+            <button
+              type="button"
+              className="side-group acc rail-hide"
+              aria-expanded={adminOpen}
+              aria-controls="side-admin-body"
+              onClick={toggleAdmin}
+            >
+              <span className="grp-lbl"><span className={`chev ${adminOpen ? '' : 'rot'}`}><Icon name="down" size={11} /></span>团队管理</span>
               <span className="count">{user?.role === 'owner' ? '主' : '授'}</span>
+            </button>
+            <div className={`side-acc ${adminOpen ? 'open' : ''} rail-hide`} id="side-admin-body" inert={!adminOpen}>
+              <div>
+                <NavLink className="nav-item" to="/admin/invites" title="邀请码管理">
+                  <Icon name="key" size={16} />
+                  <span className="nav-lbl">邀请码</span>
+                </NavLink>
+                <NavLink className="nav-item" to="/admin/members" title="成员与角色">
+                  <Icon name="team" size={16} />
+                  <span className="nav-lbl">成员</span>
+                </NavLink>
+              </div>
             </div>
-            <NavLink className="nav-item" to="/admin/invites" title="邀请码管理">
-              <Icon name="key" size={16} />
-              <span className="nav-lbl">邀请码</span>
-            </NavLink>
-            <NavLink className="nav-item" to="/admin/members" title="成员与角色">
-              <Icon name="team" size={16} />
-              <span className="nav-lbl">成员</span>
-            </NavLink>
-            <NavLink className="nav-item rail-hide-item" to="/admin/audit" title="审计日志">
-              <Icon name="audit" size={16} />
-              <span className="nav-lbl">审计</span>
-            </NavLink>
-            <NavLink className="nav-item rail-hide-item" to="/admin/settings" title="全局设置">
-              <Icon name="shield" size={16} />
-              <span className="nav-lbl">全局</span>
-            </NavLink>
           </>
         )}
 
@@ -136,15 +181,18 @@ export function Layout() {
         </div>
         <div className="side-rooms rail-hide">
           {recent.map((s) => (
-            <NavLink key={s.id} to={`/s/${s.id}`} className="nav-item room-link">
-              <span className="mini-space team" title={s.repo_name || '合作房间'}><Icon name="branch" size={12} /></span>
-              <span className="room-link-text">
-                <span className="ellipsis">{s.title}</span>
-                {s.repo_name && <small className="ellipsis mono">{s.repo_name}</small>}
-              </span>
-              {(s.pending_approvals ?? 0) > 0 && <span className="nav-badge warn" title="待审批">{s.pending_approvals}</span>}
-              {s.busy && <span className="live" title="协作执行中" />}
-            </NavLink>
+            <div key={s.id} className="room-row">
+              <NavLink to={`/s/${s.id}`} className="nav-item room-link">
+                <span className="mini-space team" title={s.repo_name || '合作房间'}><Icon name="branch" size={12} /></span>
+                <span className="room-link-text">
+                  <span className="ellipsis">{pinnedIds.has(s.id) && <span className="pin-mark"><Icon name="pin" size={10} /></span>}{s.title}</span>
+                  {s.repo_name && <small className="ellipsis mono">{s.repo_name}</small>}
+                </span>
+                {(s.pending_approvals ?? 0) > 0 && <span className="nav-badge warn" title="待审批">{s.pending_approvals}</span>}
+                {s.busy && <span className="live" title="协作执行中" />}
+              </NavLink>
+              <RoomActions s={s} />
+            </div>
           ))}
           {!recent.length && <p className="side-empty">还没有合作房间</p>}
         </div>
@@ -176,7 +224,10 @@ export function Layout() {
       <main className="main">
         {!inBench && (
           <div className="mobile-bar">
-            <BrandMark size={24} />
+            <button type="button" className="icon-btn" aria-label="打开主导航"
+              aria-controls="main-sidebar" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+              <Icon name="menu" size={20} />
+            </button>
             <b className="grow">{title}</b>
             <button
               className="icon-btn"
@@ -207,7 +258,7 @@ export function Layout() {
             <span>通知</span>
             {noticeBadge > 0 && <span className="cnt">{noticeBadge}</span>}
           </NavLink>
-          <NavLink to="/me" className={({ isActive }) => (isActive || p.startsWith('/admin') || p.startsWith('/settings') ? 'on' : '')}>
+          <NavLink to="/me" className={({ isActive }) => (isActive || p.startsWith('/admin') ? 'on' : '')}>
             <Icon name="user" size={22} />
             <span>我的</span>
           </NavLink>

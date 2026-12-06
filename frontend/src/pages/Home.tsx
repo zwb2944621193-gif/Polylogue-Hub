@@ -4,6 +4,7 @@ import { ws, type ApprovalMode, type Flow } from '../api'
 import { AgentForm } from '../components/AgentForm'
 import { Avatar } from '../components/Avatar'
 import { BrandMark, Icon, ModeGlyph } from '../components/Icon'
+import { RoomActions } from '../components/RoomActions'
 import { FLOW_NAME } from '../components/Timeline'
 import { FLOW_MIN, saveFlow } from '../components/WorkComposer'
 import { timeAgo } from '../labels'
@@ -27,7 +28,9 @@ const APPROVAL_LABELS: Record<ApprovalMode, string> = {
 
 export function HomePage() {
   const { user } = useSession()
-  const { agents, sessions, refreshSessions } = useWorkspace()
+  const { agents, sessions, prefs, refreshSessions } = useWorkspace()
+  const pins = new Set(prefs.pinned_session_ids)
+  const rooms = [...sessions.filter((s) => pins.has(s.id)), ...sessions.filter((s) => !pins.has(s.id))]
   const toast = useToast()
   const nav = useNavigate()
   const loc = useLocation()
@@ -81,22 +84,22 @@ export function HomePage() {
               <span className="faint" style={{ fontSize: 12 }}>共 {sessions.length} 个房间</span>
             </div>
             <div className="recent-list">
-              {sessions.map((s) => {
+              {rooms.map((s) => {
                 const cost = s.cost_cny ?? 0
                 const budget = s.budget_cny
                 const ratio = budget ? Math.min(100, Math.round((cost / budget) * 100)) : 0
                 return (
-                  <button key={s.id} className="room-row-card" onClick={() => nav(`/s/${s.id}`)}>
+                  <div key={s.id} className="room-row-card">
                     <div className="rr-head">
                       <span className="badge b-ok"><span className={`dot ${s.busy ? 'd-ok' : 'd-warn'}`} />{s.busy ? '协作中' : '就绪'}</span>
-                      <b className="rr-title">{s.title}</b>
+                      <Link className="rr-title room-card-link" to={`/s/${s.id}`}>{s.title}</Link>
                       {s.repo_name && <span className="branch-pill mono rr-repo"><Icon name="branch" size={11} />{s.repo_name} · {s.base_branch || 'main'}</span>}
                       <span className="rr-meta-right">
                         {(s.pending_approvals ?? 0) > 0 && <span className="badge b-warn"><Icon name="shield" size={10} />{s.pending_approvals} 待审批</span>}
                         <span className="faint mono rr-time">{timeAgo(s.updated_at)}</span>
                       </span>
                     </div>
-                    <p className="rr-prev">{s.last_preview || '房间已就绪，点击进入协作工作台或等待室'}</p>
+                    {s.last_preview && <p className="rr-prev">{s.last_preview}</p>}
                     <div className="row rr-foot">
                       <span>{s.member_count} 成员 · {s.agent_count} Agent{s.branch_count ? ` · ${s.branch_count} 分支` : ''}{s.file_count ? ` · ${s.file_count} 文件` : ''}</span>
                       <span className="sp" />
@@ -106,14 +109,14 @@ export function HomePage() {
                           <span className="meter"><i style={{ width: `${ratio}%`, background: ratio >= 100 ? 'var(--bad)' : ratio >= 80 ? 'var(--warn)' : 'var(--ok)' }} /></span>
                         </span>
                       )}
+                      <RoomActions s={s} variant="card" />
                     </div>
-                  </button>
+                  </div>
                 )
               })}
               {!sessions.length && (
                 <div className="card empty-card">
                   <b>还没有合作房间</b>
-                  <p className="faint">点击上方「创建合作开发房间」绑定仓库开始冲刺，或输入队友的 6 位邀请码加入。</p>
                 </div>
               )}
             </div>

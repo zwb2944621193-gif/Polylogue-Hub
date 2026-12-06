@@ -102,13 +102,6 @@ class TeamBudgetPatch(Input):
     per_user_limit_cny: Annotated[float, Field(ge=0, le=1_000_000)] | None = None
 
 
-class GlobalSettingsPatch(ReauthInput):
-    default_model: Annotated[str, StringConstraints(strip_whitespace=True, max_length=120)] | None = None
-    egress_whitelist: list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]] | None = None
-    compliance_strict: bool | None = None
-    high_cost_modes_enabled: bool | None = None
-
-
 class MemberInput(Input):
     name: Text
     short: Short

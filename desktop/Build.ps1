@@ -21,7 +21,7 @@ $compilerArgs = @(
     '/nologo', '/utf8output', '/codepage:65001', '/target:winexe', '/platform:x64', "/out:$application",
     '/r:System.Drawing.dll', '/r:System.Windows.Forms.dll', '/r:System.Security.dll', "/r:$($files[0])", "/r:$($files[1])",
     "/win32manifest:$(Join-Path $PSScriptRoot 'app.manifest')", "/win32icon:$(Join-Path $PSScriptRoot 'Polylogue.ico')",
-    (Join-Path $PSScriptRoot 'Polylogue.cs'), (Join-Path $PSScriptRoot 'Controls.cs')
+    (Join-Path $PSScriptRoot 'Polylogue.cs')
 )
 & $compiler @compilerArgs
 if ($LASTEXITCODE -ne 0) { throw 'Polylogue desktop build failed.' }

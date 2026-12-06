@@ -5,7 +5,6 @@ import {
   USE_MOCK,
   ws,
   type Agent,
-  type ApprovalMode,
   type BranchStatus,
   type Session,
   type SessionFile,
@@ -26,6 +25,7 @@ import { MemoryPanel } from '../components/MemoryPanel'
 import { PrivateVerifyPanel } from '../components/PrivateVerifyPanel'
 import { FLOW_NAME, TASK_STATUS, Thread, type Lookup } from '../components/Timeline'
 import { WorkComposer } from '../components/WorkComposer'
+import { useDrawerSwipe } from '../components/useDrawerSwipe'
 import { WorktreePanel } from '../components/WorktreePanel'
 import { fmtDateTime } from '../labels'
 import { useOutbox } from '../state/outbox'
@@ -34,12 +34,6 @@ import { useToast } from '../state/toast'
 import { useBench, useWorkspace } from '../state/workspace'
 
 type DrawerTab = 'worktree' | 'verify' | 'memory' | 'approvals' | 'agents' | 'people'
-
-const APPROVAL_LABEL: Record<ApprovalMode, string> = {
-  every_command: '全部审批',
-  risky_and_push: '危险+Push',
-  none: '自动放行',
-}
 
 export function WorkbenchPage() {
   const { id = '' } = useParams()
@@ -56,6 +50,8 @@ function Workbench({ id }: { id: string }) {
   const [tab, setTab] = useState<DrawerTab>('worktree')
   const [leftOpen, setLeftOpen] = useState(() => window.innerWidth > 1024)
   const [rightOpen, setRightOpen] = useState(() => window.innerWidth > 1180)
+  const leftSwipe = useDrawerSwipe('left', () => setLeftOpen(false))
+  const rightSwipe = useDrawerSwipe('right', () => setRightOpen(false))
   const [pvPrefill, setPvPrefill] = useState<WorktreeItem | null>(null)
   const toggleLeft = () => setLeftOpen((v) => {
     const next = !v
@@ -76,12 +72,27 @@ function Workbench({ id }: { id: string }) {
   const [branchTitle, setBranchTitle] = useState('')
   const [branchSlug, setBranchSlug] = useState('')
   const [invite, setInvite] = useState<{ code: string; link: string; expires_at: string | null } | null>(null)
+  const inviteSwipe = useDrawerSwipe('down', () => setInvite(null))
   const [inviteTtl, setInviteTtl] = useState('1')
   const stageRef = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
 
   const s = b.session
   const myId = user?.id ?? ''
+
+  const branchId = b.session?.active_branch_id ?? b.branches[0]?.id ?? null
+  const mentionKey = `polylogue.mentionSeen.${myId}.${id}.${branchId ?? ''}`
+  const [seenMention, setSeenMention] = useState<{ key: string; postId: string } | null>(null)
+  const mentionPosts = useMemo(() => {
+    const branchScoped = Boolean(branchId && b.branches.length > 1)
+    return b.posts.filter((p) => (p.mentioned_user_ids ?? []).includes(myId) && (!branchScoped || !p.branch_id || p.branch_id === branchId))
+  }, [b.posts, b.branches.length, branchId, myId])
+  const latestMention = mentionPosts.length ? mentionPosts[mentionPosts.length - 1] : null
+  const storedMentionId = useMemo(() => {
+    try { return localStorage.getItem(mentionKey) } catch { return null }
+  }, [mentionKey])
+  const seenId = seenMention?.key === mentionKey ? seenMention.postId : storedMentionId
+  const mentionUnread = Boolean(latestMention && latestMention.id !== seenId)
 
   useEffect(() => {
     if (!USE_MOCK || b.conn.status !== 'open') return
@@ -106,7 +117,32 @@ function Workbench({ id }: { id: string }) {
   }, [id, subscribeUserEvents, b.apply])
 
   const onScroll = () => { const el = stageRef.current; if (el) stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 140 }
-  useLayoutEffect(() => { const el = stageRef.current; if (el && stick.current) el.scrollTop = el.scrollHeight }, [b.posts, b.tasks, b.approvals, outbox.items.length])
+  const stickRaf = useRef(0)
+  useLayoutEffect(() => {
+    if (!stick.current) return
+    cancelAnimationFrame(stickRaf.current)
+    stickRaf.current = requestAnimationFrame(() => {
+      const el = stageRef.current
+      if (el && stick.current) el.scrollTop = el.scrollHeight
+    })
+    return () => cancelAnimationFrame(stickRaf.current)
+  }, [b.posts, b.tasks, b.approvals, outbox.items.length])
+
+  // 观察消息头，长消息或附带任务输出时也能标为已读。
+  useEffect(() => {
+    const el = stageRef.current
+    if (!el || !latestMention || !mentionUnread) return
+    const target = document.getElementById(`post-${latestMention.id}`)?.querySelector('.post-meta')
+    if (!target) return
+    const observer = new IntersectionObserver((entries) => {
+      if (!entries.some((entry) => entry.isIntersecting)) return
+      setSeenMention({ key: mentionKey, postId: latestMention.id })
+      try { localStorage.setItem(mentionKey, latestMention.id) } catch { /* 隐私模式忽略 */ }
+      observer.disconnect()
+    }, { root: el })
+    observer.observe(target)
+    return () => observer.disconnect()
+  }, [latestMention, mentionKey, mentionUnread])
 
   const { taskById, tasksByPost, dependentTasks } = useMemo(() => {
     const taskById = new Map(b.tasks.map((task) => [task.id, task]))
@@ -139,9 +175,42 @@ function Workbench({ id }: { id: string }) {
   const jump = useCallback((tid: string) => {
     const el = document.getElementById(`task-${tid}`)
     if (!el) return
-    el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    el.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'center' })
     el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash')
   }, [])
+
+  const pinMemoryFromTask = useCallback(async (t: Task) => {
+    if (!s) return
+    const snippet = t.content.replace(/\s+/g, ' ').trim().slice(0, 220)
+    if (!snippet) return
+    try {
+      await v12.addMemory(s.id, { content: snippet, kind: 'decision', scope: t.private ? 'user' : 'session', confirmed: true })
+      toast(t.private ? '已写入个人记忆' : '已写入房间共享记忆')
+    } catch (e) { toast((e as Error).message) }
+  }, [s, toast])
+
+  const cancel = useCallback(async (t: Task) => {
+    if (!s) return
+    try { await ws.cancelTask(s.id, t.id); toast('已取消') } catch (e) { toast((e as Error).message) }
+  }, [s, toast])
+
+  const retry = useCallback(async (t: Task) => {
+    if (!s) return
+    try { await ws.retryTask(s.id, t.id); toast(`${look.agent(t.agent_id)?.name} 重新开始`) } catch (e) { toast((e as Error).message) }
+  }, [s, look, toast])
+
+  const openFile = useCallback((f: SessionFile) => setPreview(f.id), [])
+  const settingsOf = useCallback((aid: string) => { const a = myAgents.find((x) => x.id === aid); if (a) setEditing(a) }, [myAgents])
+  const startRelay = useCallback((t: Task) => { setRelay(t); stick.current = true }, [])
+
+  const jumpToMention = useCallback(() => {
+    if (!latestMention) return
+    stick.current = false
+    document.getElementById(`post-${latestMention.id}`)?.querySelector('.post-meta')?.scrollIntoView({
+      block: 'center',
+      behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
+    })
+  }, [latestMention])
 
   if (b.conn.status === 'closed' && !s) return <div className="center-fill"><div>{b.conn.reason ?? '合作房间不存在'} · <Link to="/">回到大厅</Link></div></div>
   if (!s) return <div className="center-fill">正在进入合作工作台…</div>
@@ -151,7 +220,6 @@ function Workbench({ id }: { id: string }) {
 
   const isOwner = s.owner_id === myId
   const policy: SessionPolicy = s.policy ?? DEFAULT_POLICY
-  const approvalMode: ApprovalMode = s.approval_mode ?? policy.approval_mode ?? 'risky_and_push'
   const activeBranchId = s.active_branch_id ?? b.branches[0]?.id ?? null
   const activeBranch = b.branches.find((x) => x.id === activeBranchId) ?? null
   const pendingApprovals = b.approvals.filter((a) => a.status === 'pending')
@@ -166,7 +234,6 @@ function Workbench({ id }: { id: string }) {
   const cost = s.cost_cny ?? 0
   const budget = s.budget_cny
   const costPct = budget && budget > 0 ? Math.min(100, Math.round((cost / budget) * 100)) : 0
-  const onlineCount = s.members.filter((m) => m.online).length
 
   // 4 段流程进度（计划 -> 实现 -> 验证 -> 合并）
   const stageIdx = activeBranch?.status === 'merged' ? 4
@@ -210,19 +277,6 @@ function Workbench({ id }: { id: string }) {
     } catch (e) { toast((e as Error).message) }
   }
 
-  const pinMemoryFromTask = async (t: Task) => {
-    const snippet = t.content.replace(/\s+/g, ' ').trim().slice(0, 220)
-    if (!snippet) return
-    try {
-      await v12.addMemory(s.id, { content: snippet, kind: 'decision', scope: t.private ? 'user' : 'session', confirmed: true })
-      toast(t.private ? '已写入个人记忆' : '已写入房间共享记忆')
-    } catch (e) { toast((e as Error).message) }
-  }
-
-  const cancel = async (t: Task) => { try { await ws.cancelTask(s.id, t.id); toast('已取消') } catch (e) { toast((e as Error).message) } }
-  const retry = async (t: Task) => { try { await ws.retryTask(s.id, t.id); toast(`${look.agent(t.agent_id)?.name} 重新开始`) } catch (e) { toast((e as Error).message) } }
-  const openFile = (f: SessionFile) => setPreview(f.id)
-  const settingsOf = (aid: string) => { const a = myAgents.find((x) => x.id === aid); if (a) setEditing(a) }
   const setState = async (aid: string, state: 'active' | 'paused') => { try { await ws.setSessionAgent(s.id, aid, state) } catch (e) { toast((e as Error).message) } }
   const removeAgent = async (aid: string) => {
     const name = look.agent(aid)?.name
@@ -287,10 +341,6 @@ function Workbench({ id }: { id: string }) {
         </div>
 
         <div className="wb-top-acts">
-          <button className="badge clickable wb-approve-pill" onClick={() => { setTab('approvals'); setRightOpen(true) }} title="查看审批与联通节点">
-            <Icon name="shield" size={11} />{pendingApprovals.length > 0 ? `${pendingApprovals.length} 待批` : `${onlineCount}/${s.members.length} 人`}
-          </button>
-
           {isOwner && (
             <button className="btn btn-quiet sm wb-invite-btn" onClick={() => makeInvite()} aria-label="邀请成员" title="邀请成员">
               <Icon name="plus" size={12} /><span className="wb-invite-lbl">邀请</span>
@@ -308,11 +358,6 @@ function Workbench({ id }: { id: string }) {
 
       {/* 状态条（方案 7.5：审批模式、流程进度、预算在小屏改紧凑胶囊，永不隐藏！） */}
       <div className="statusstrip" role="region" aria-label="房间实时状态">
-        <button type="button" className="status-chip warn" onClick={() => { setTab('approvals'); setRightOpen(true) }} title="点击查看审批队列">
-          <Icon name="shield" size={12} />
-          <span>审批: <b>{APPROVAL_LABEL[approvalMode]}</b></span>
-        </button>
-
         <span className="status-chip pri" title="当前任务流程阶段">
           <span className="mini-steps" aria-hidden>
             {[1, 2, 3, 4].map((step) => (
@@ -347,6 +392,15 @@ function Workbench({ id }: { id: string }) {
         </div>
       </div>
 
+      {/* 有人 @你：可点击直达锚点，消息进入视野后自动收起 */}
+      {latestMention && mentionUnread && (
+        <button type="button" className="mention-strip" onClick={jumpToMention} aria-label="跳转到提及我的消息">
+          <Icon name="bell" size={13} />
+          <span className="ms-body"><b>{look.person(latestMention.author_id)?.name ?? '成员'}</b> 在房间里 @ 了你</span>
+          <Icon name="down" size={12} />
+        </button>
+      )}
+
       {/* 离线与补发横幅（方案 7.5.3） */}
       {!outbox.online && (
         <div className="offline-banner warn" role="status">
@@ -371,7 +425,7 @@ function Workbench({ id }: { id: string }) {
         )}
         {/* 左栏：任务分支 + 共享文件 */}
         {leftOpen && (
-          <aside className="wb-left">
+          <aside className="wb-left" aria-label="分支与共享文件" {...leftSwipe}>
             <div className="wb-left-sec">
               <div className="dpane-head">
                 <span className="sec-t" style={{ margin: 0 }}>任务分支</span>
@@ -456,12 +510,6 @@ function Workbench({ id }: { id: string }) {
               {!visiblePosts.length ? (
                 <div className="bench-empty">
                   <h3>协作工作台已就绪</h3>
-                  <p>使用下方发言框 <b>@ 提及成员或 Agent</b>，推进当前任务分支。合并前可执行真实合并验证、检查接口意图冲突并请队友验收。</p>
-                  <div className="empty-steps">
-                    <span><Icon name="branch" size={14} />真实合并验证与四组合冲突检测</span>
-                    <span><Icon name="shield" size={14} />账号级跨设备高风险审批</span>
-                    <span><Icon name="memory" size={14} />待复核审阅结论追踪</span>
-                  </div>
                 </div>
               ) : (
                 visiblePosts.map((p) => (
@@ -475,7 +523,7 @@ function Workbench({ id }: { id: string }) {
                     look={look}
                     onCancel={cancel}
                     onRetry={retry}
-                    onRelay={(t) => { setRelay(t); stick.current = true }}
+                    onRelay={startRelay}
                     onJump={jump}
                     onOpenFile={openFile}
                     onPinMemory={pinMemoryFromTask}
@@ -521,11 +569,11 @@ function Workbench({ id }: { id: string }) {
             sessionId={s.id}
             branchId={activeBranchId}
             agents={s.agents}
+            members={s.members}
             files={b.files}
             team
             disabled={b.conn.status === 'closed' && outbox.online}
             budgetExceeded={s.budget_exceeded}
-            autoReply={s.policy?.auto_reply}
             attached={attached}
             setAttached={setAttached}
             relay={relay}
@@ -537,7 +585,7 @@ function Workbench({ id }: { id: string }) {
 
         {/* 右侧协作抽屉：工作副本（A+B） / 请人验收（C） / 记忆 / 审批 / Agent / 成员 */}
         {rightOpen && (
-          <aside className="wb-right" aria-label="协作抽屉">
+          <aside className="wb-right" aria-label="协作抽屉" {...rightSwipe}>
             <div className="dtabs" role="tablist">
               <button className={`dtab ${tab === 'worktree' ? 'on' : ''}`} onClick={() => setTab('worktree')}>工作副本</button>
               <button className={`dtab ${tab === 'verify' ? 'on' : ''}`} onClick={() => setTab('verify')}>验收</button>
@@ -678,8 +726,8 @@ function Workbench({ id }: { id: string }) {
       )}
       {invite && (
         <div className="scrim sheet-scrim" onMouseDown={(e) => { if (e.target === e.currentTarget) setInvite(null) }}>
-          <div className="sheet sheet-drawer invite-sheet" role="dialog" aria-modal="true" aria-labelledby="inv-title">
-            <div className="sheet-handle" aria-hidden />
+          <div className="sheet sheet-drawer invite-sheet" role="dialog" aria-modal="true" aria-labelledby="inv-title" {...inviteSwipe}>
+            <div className="sheet-handle" data-drawer-handle aria-hidden />
             <div className="sheet-head"><h2 id="inv-title">邀请成员加入协作</h2><button className="icon-btn" onClick={() => setInvite(null)} aria-label="关闭"><Icon name="x" /></button></div>
             <div className="sheet-body">
               <p className="muted">将邀请码发送给队友。他在任务首页点「邀请码加入」即可带着自己的 Agent 进入房间。</p>
@@ -698,7 +746,7 @@ function Workbench({ id }: { id: string }) {
               </div>
             </div>
             <div className="sheet-foot">
-              <span className="faint" style={{ fontSize: 12 }}>邀请码已自动复制</span>
+              <span className="sp" />
               <button className="btn btn-pri" onClick={() => setInvite(null)}>完成</button>
             </div>
           </div>

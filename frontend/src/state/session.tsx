@@ -20,7 +20,7 @@ import { useToast } from './toast'
 
 export interface AppNotification {
   id: string
-  kind: 'approval' | 'verify' | 'conflict' | 'transfer' | 'role' | 'review_stale' | 'info'
+  kind: 'approval' | 'verify' | 'conflict' | 'transfer' | 'role' | 'review_stale' | 'mention' | 'info'
   title: string
   body: string
   sessionId?: string
@@ -217,6 +217,16 @@ export function SessionProvider({ children }: { children: ReactNode }) {
               title: '检测到接口意图冲突',
               body: `房间内发现 ${ev.conflicts.length} 对任务接口依赖/修改存在冲突，建议运行四组合验证。`,
               sessionId: ev.session_id,
+            })
+            break
+          case 'mention':
+            toast(`${ev.author_name} 在房间中 @ 了你`)
+            pushNotice({
+              kind: 'mention',
+              title: `${ev.author_name} 在房间中 @ 了你`,
+              body: ev.preview,
+              sessionId: ev.session_id,
+              refId: ev.post_id,
             })
             break
         }

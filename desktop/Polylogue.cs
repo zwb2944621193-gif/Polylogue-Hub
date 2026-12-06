@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
 using System.Security.Cryptography;
@@ -9,18 +10,20 @@ using Microsoft.Web.WebView2.WinForms;
 
 internal sealed class Polylogue : Form
 {
-    private readonly string data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Polylogue");
-    private readonly WebView2 view = new WebView2 { Dock = DockStyle.Fill, Visible = false };
+    private static readonly Uri DefaultOrigin = new Uri("https://119.45.71.176/");
     private const string FontName = "Microsoft YaHei UI";
+
+    private readonly string data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Polylogue");
+    private readonly WebView2 view = new WebView2 { Dock = DockStyle.Fill, Visible = true };
     private readonly float scale;
-    private readonly Seg team;
-    private readonly Seg server;
-    private readonly Label status;
-    private readonly Panel welcome;
-    private readonly Card teamCard;
-    private readonly Label welcomeTitle;
-    private readonly Label welcomeSub;
-    private Uri teamOrigin;
+    private readonly Panel offlinePanel;
+    private readonly Label offlineTitle;
+    private readonly Label offlineDetail;
+    private readonly Button retryButton;
+    private HashSet<string> trustedCertSha256;
+    private bool initialized;
+    private ulong navigationId;
+    private DateTime lastAuto = DateTime.MinValue;
 
     [STAThread]
     public static void Main()
@@ -45,92 +48,105 @@ internal sealed class Polylogue : Form
     private Polylogue()
     {
         using (var g = CreateGraphics()) scale = g.DpiX / 96f;
-        Text = "Polylogue · 多人多 Agent 合作开发";
+        Text = "Polylogue 2.2 · 多人多 Agent 合作开发";
         Font = new Font(FontName, 9.5f);
-        BackColor = Color.FromArgb(243, 243, 245);
+        BackColor = Color.FromArgb(13, 16, 23);
         var area = Screen.PrimaryScreen.WorkingArea;
         ClientSize = new Size(Math.Min(S(1180), (int)(area.Width * 0.9)), Math.Min(S(820), (int)(area.Height * 0.88)));
         MinimumSize = new Size(Math.Min(S(800), area.Width), Math.Min(S(560), area.Height));
         try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch (Exception) { }
         StartPosition = FormStartPosition.CenterScreen;
-        team = new Seg("合作模式") { Enabled = false, Active = true };
-        server = new Seg("⚙  合作服务器") { Enabled = false, Ghost = true };
-        status = new Label { AutoSize = false, Text = "正在加载工作台…", ForeColor = Color.FromArgb(110, 115, 125),
-            TextAlign = ContentAlignment.MiddleLeft, Font = new Font(FontName, 9f) };
-        var bar = new Panel { Dock = DockStyle.Top, Height = S(56), BackColor = Color.FromArgb(243, 243, 245) };
-        bar.Paint += (s, e) => { using (var p = new Pen(Color.FromArgb(225, 226, 230)))
-            e.Graphics.DrawLine(p, 0, bar.Height - 1, bar.Width, bar.Height - 1); };
-        var pill = new Panel { Left = S(16), Top = S(10), Height = S(36), Width = S(112), BackColor = Color.FromArgb(243, 243, 245) };
-        pill.Paint += (s, e) => { e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-            using (var path = Seg.Round(new Rectangle(0, 0, pill.Width - 1, pill.Height - 1), pill.Height))
-            using (var b = new SolidBrush(Color.FromArgb(229, 230, 234))) e.Graphics.FillPath(b, path); };
-        team.SetBounds(S(4), S(4), S(104), S(28));
-        pill.Controls.Add(team);
-        server.SetBounds(0, S(10), S(128), S(36));
-        status.SetBounds(0, S(10), S(420), S(36));
-        bar.Controls.AddRange(new Control[] { pill, status, server });
-        bar.Resize += (s, e) => {
-            server.Left = bar.Width - server.Width - S(16);
-            status.Left = pill.Right + S(16);
-            status.Width = Math.Max(S(80), server.Left - status.Left - S(12));
+
+        offlinePanel = new Panel { Dock = DockStyle.Fill, BackColor = Color.FromArgb(13, 16, 23), Visible = false };
+        offlineTitle = new Label
+        {
+            Text = "无法连接 Polylogue 服务",
+            AutoSize = false,
+            TextAlign = ContentAlignment.MiddleCenter,
+            Font = new Font(FontName, 18f, FontStyle.Bold),
+            ForeColor = Color.FromArgb(236, 239, 244),
         };
-        welcome = new Panel { Dock = DockStyle.Fill, BackColor = Color.FromArgb(247, 247, 249) };
-        welcomeTitle = new Label { Text = "Polylogue 合作开发", AutoSize = false, TextAlign = ContentAlignment.MiddleCenter,
-            Font = new Font(FontName, 24f, FontStyle.Bold), ForeColor = Color.FromArgb(31, 35, 41) };
-        welcomeSub = new Label { Text = "连接团队合作服务器，与成员和多个 Agent 协同开发、审查与交付。",
-            AutoSize = false, TextAlign = ContentAlignment.MiddleCenter, Font = new Font(FontName, 10.5f),
-            ForeColor = Color.FromArgb(110, 115, 125) };
-        teamCard = new Card("合作模式", "你、组员与多个 Agent 同处一个开发房间。邀请组员、共享代码文件、互相调用 Agent。",
-            "连接合作服务器", Color.FromArgb(18, 150, 110));
-        welcome.Controls.AddRange(new Control[] { welcomeTitle, welcomeSub, teamCard });
-        welcome.Resize += (s, e) => LayoutWelcome();
+        offlineDetail = new Label
+        {
+            Text = "请检查网络连接或服务端 HTTPS 证书状态后重试。",
+            AutoSize = false,
+            TextAlign = ContentAlignment.MiddleCenter,
+            Font = new Font(FontName, 10f),
+            ForeColor = Color.FromArgb(148, 156, 170),
+        };
+        retryButton = new Button
+        {
+            Text = "重试",
+            FlatStyle = FlatStyle.Flat,
+            BackColor = Color.FromArgb(18, 150, 110),
+            ForeColor = Color.White,
+            Font = new Font(FontName, 10f, FontStyle.Bold),
+            Cursor = Cursors.Hand,
+        };
+        retryButton.FlatAppearance.BorderSize = 0;
+        retryButton.Click += Connect;
+
+        offlinePanel.Controls.AddRange(new Control[] { offlineTitle, offlineDetail, retryButton });
+        offlinePanel.Resize += (s, e) => LayoutOffline();
+
         Controls.Add(view);
-        Controls.Add(welcome);
-        Controls.Add(bar);
-        bar.PerformLayout();
-        LayoutWelcome();
-        Shown += Initialize;
-        team.Click += (sender, args) => SelectTeam();
-        teamCard.Click += (sender, args) => { if (team.Enabled) SelectTeam(); };
-        server.Click += (sender, args) => ConfigureServer();
+        Controls.Add(offlinePanel);
+        LayoutOffline();
+
+        Shown += Connect;
     }
 
-    private void LayoutWelcome()
+    private void LayoutOffline()
     {
-        int cw = S(380), ch = S(240);
-        int left = Math.Max(S(16), (welcome.Width - cw) / 2);
-        int top = Math.Max(S(120), (welcome.Height - ch) / 2 + S(20));
-        welcomeTitle.SetBounds(0, top - S(110), welcome.Width, S(54));
-        welcomeSub.SetBounds(0, top - S(54), welcome.Width, S(30));
-        teamCard.SetBounds(left, top, cw, ch);
+        int w = offlinePanel.Width;
+        int cy = offlinePanel.Height / 2;
+        offlineTitle.SetBounds(S(24), cy - S(64), Math.Max(S(200), w - S(48)), S(38));
+        offlineDetail.SetBounds(S(24), cy - S(20), Math.Max(S(200), w - S(48)), S(28));
+        int bw = S(116), bh = S(38);
+        retryButton.SetBounds((w - bw) / 2, cy + S(24), bw, bh);
     }
 
-    private void SetConnected(bool connected)
+    private void ShowOffline(string detail)
     {
-        team.Active = true;
-        welcome.Visible = !connected;
-        view.Visible = connected;
+        offlineDetail.Text = string.IsNullOrEmpty(detail)
+            ? "请检查网络连接或服务端 HTTPS 证书状态后重试。"
+            : detail;
+        view.Visible = false;
+        offlinePanel.Visible = true;
+        offlinePanel.BringToFront();
+        retryButton.Enabled = true;
     }
 
-    private async void Initialize(object sender, EventArgs args)
+    private void NavigateDefault()
     {
+        view.CoreWebView2.Navigate(DefaultOrigin.AbsoluteUri);
+    }
+
+    private async void Connect(object sender, EventArgs args)
+    {
+        retryButton.Enabled = false;
         try
         {
+            trustedCertSha256 = LoadTrustedCertFingerprints();
+            if (initialized)
+            {
+                await view.CoreWebView2.ClearServerCertificateErrorActionsAsync();
+                NavigateDefault();
+                return;
+            }
             Directory.CreateDirectory(data);
-            Uri saved;
-            if (TeamAddress(ReadServer(), out saved))
-                teamOrigin = saved;
             var environment = await CoreWebView2Environment.CreateAsync(null, Path.Combine(data, "WebView2"));
             await view.EnsureCoreWebView2Async(environment);
             var core = view.CoreWebView2;
-            core.Settings.UserAgent += " PolylogueDesktop/2.1";
+            core.Settings.UserAgent += " PolylogueDesktop/2.2";
             core.Settings.AreDevToolsEnabled = false;
             core.Settings.IsWebMessageEnabled = false;
             core.Settings.AreHostObjectsAllowed = false;
             core.NavigationStarting += OnNavigation;
+            core.ServerCertificateErrorDetected += OnServerCertificateError;
             core.BasicAuthenticationRequested += (s, e) => {
                 Uri target;
-                if (!Uri.TryCreate(e.Uri, UriKind.Absolute, out target) || !SameOrigin(target, teamOrigin))
+                if (!Uri.TryCreate(e.Uri, UriKind.Absolute, out target) || !SameOrigin(target, DefaultOrigin))
                 {
                     e.Cancel = true;
                     return;
@@ -155,27 +171,84 @@ internal sealed class Polylogue : Form
             core.NewWindowRequested += (s, e) => {
                 e.Handled = true;
                 Uri target;
-                if (Uri.TryCreate(e.Uri, UriKind.Absolute, out target) && SameOrigin(target, teamOrigin))
+                if (Uri.TryCreate(e.Uri, UriKind.Absolute, out target) && SameOrigin(target, DefaultOrigin))
                     core.Navigate(target.AbsoluteUri);
             };
             core.NavigationCompleted += (s, e) => {
-                if (e.IsSuccess) status.Text = teamOrigin != null ? teamOrigin.Host : "";
+                if (e.NavigationId != navigationId) return;
+                if (e.IsSuccess)
+                {
+                    offlinePanel.Visible = false;
+                    view.Visible = true;
+                }
                 else if (e.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled)
-                    status.Text = "连接失败，请检查服务器地址、网关账号和 HTTPS 证书。";
+                {
+                    ShowOffline("无法连接到 " + DefaultOrigin.Host + "（" + e.WebErrorStatus + "），请检查网络或 HTTPS 证书。");
+                }
+                else if (offlinePanel.Visible) retryButton.Enabled = true;
             };
-            team.Enabled = teamCard.Enabled = true;
-            server.Enabled = true;
-            if (teamOrigin != null) SelectTeam();
-            else status.Text = "请先配置合作服务器地址";
+            initialized = true;
+            NavigateDefault();
         }
         catch (Exception ex)
         {
-            status.Text = "工作台无法启动";
-            MessageBox.Show(this, ex.Message, "WebView2 初始化失败");
+            ShowOffline("WebView2 初始化失败：" + ex.Message);
         }
     }
 
-    private DateTime lastAuto = DateTime.MinValue;
+    private void OnServerCertificateError(object sender, CoreWebView2ServerCertificateErrorDetectedEventArgs e)
+    {
+        Uri target;
+        if (Uri.TryCreate(e.RequestUri, UriKind.Absolute, out target) &&
+            SameOrigin(target, DefaultOrigin) &&
+            trustedCertSha256.Count > 0 &&
+            e.ServerCertificate != null)
+        {
+            try
+            {
+                using (var cert = e.ServerCertificate.ToX509Certificate2())
+                using (var sha = SHA256.Create())
+                {
+                    var fp = BitConverter.ToString(sha.ComputeHash(cert.RawData)).Replace("-", "");
+                    if (trustedCertSha256.Contains(fp))
+                    {
+                        e.Action = CoreWebView2ServerCertificateErrorAction.AlwaysAllow;
+                        return;
+                    }
+                }
+            }
+            catch (Exception) { }
+        }
+        e.Action = CoreWebView2ServerCertificateErrorAction.Cancel;
+    }
+
+    private HashSet<string> LoadTrustedCertFingerprints()
+    {
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var paths = new[]
+        {
+            Path.Combine(data, "cert-sha256.txt"),
+            Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "cert-sha256.txt"),
+        };
+        foreach (var path in paths)
+        {
+            try
+            {
+                if (!File.Exists(path)) continue;
+                foreach (var rawLine in File.ReadAllLines(path))
+                {
+                    var line = rawLine.Trim();
+                    if (line.Length == 0 || line.StartsWith("#")) continue;
+                    var normalized = line.Replace(":", "").Replace(" ", "").Replace("-", "").ToUpperInvariant();
+                    if (normalized.Length == 64 && Array.TrueForAll(normalized.ToCharArray(), Uri.IsHexDigit))
+                        set.Add(normalized);
+                }
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+        return set;
+    }
 
     private string CredentialFile { get { return Path.Combine(data, "gateway.cred"); } }
 
@@ -188,8 +261,8 @@ internal sealed class Polylogue : Form
             var raw = ProtectedData.Unprotect(File.ReadAllBytes(CredentialFile), null, DataProtectionScope.CurrentUser);
             var parts = System.Text.Encoding.UTF8.GetString(raw).Split(new[] { '\n' }, 3);
             Uri origin;
-            if (parts.Length != 3 || !TeamAddress(parts[0], out origin) ||
-                !SameOrigin(origin, teamOrigin) || parts[1].Length == 0)
+            if (parts.Length != 3 || !Uri.TryCreate(parts[0].Trim(), UriKind.Absolute, out origin) ||
+                !SameOrigin(origin, DefaultOrigin) || parts[1].Length == 0)
                 return false;
             user = parts[1]; pass = parts[2];
             return true;
@@ -224,62 +297,17 @@ internal sealed class Polylogue : Form
             };
             if (form.ShowDialog(this) != DialogResult.OK) return false;
             user = u.Text; pass = p.Text;
-            if (remember.Checked && teamOrigin != null)
+            if (remember.Checked)
             {
                 try
                 {
-                    var bytes = ProtectedData.Protect(System.Text.Encoding.UTF8.GetBytes(teamOrigin.AbsoluteUri + "\n" + user + "\n" + pass), null, DataProtectionScope.CurrentUser);
+                    var bytes = ProtectedData.Protect(System.Text.Encoding.UTF8.GetBytes(DefaultOrigin.AbsoluteUri + "\n" + user + "\n" + pass), null, DataProtectionScope.CurrentUser);
                     File.WriteAllBytes(CredentialFile, bytes);
                 }
                 catch (Exception) { }
             }
             lastAuto = DateTime.UtcNow;
             return true;
-        }
-    }
-
-    private string ReadServer()
-    {
-        var saved = Path.Combine(data, "team-server.txt");
-        if (File.Exists(saved)) return File.ReadAllText(saved).Trim();
-        var configuration = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "team-server.txt");
-        return File.Exists(configuration) ? File.ReadAllText(configuration).Trim() : "";
-    }
-
-    private static bool TeamAddress(string value, out Uri address)
-    {
-        return Uri.TryCreate(value.Trim(), UriKind.Absolute, out address) && address.Scheme == "https" &&
-            address.UserInfo.Length == 0 && address.PathAndQuery == "/" && address.Fragment.Length == 0;
-    }
-
-    private void ConfigureServer()
-    {
-        using (var form = new Form { Text = "合作服务器", ClientSize = new Size(S(450), S(140)), Font = Font,
-                   FormBorderStyle = FormBorderStyle.FixedDialog, StartPosition = FormStartPosition.CenterParent,
-                   MaximizeBox = false, MinimizeBox = false })
-        {
-            var hint = new Label { Left = S(14), Top = S(12), Width = S(422), Height = S(24), Text = "输入合作服务器的 HTTPS 根地址，例如 https://example.com" };
-            var input = new TextBox { Left = S(14), Top = S(42), Width = S(422), Text = teamOrigin == null ? "" : teamOrigin.AbsoluteUri };
-            var save = new Button { Left = S(316), Top = S(88), Width = S(120), Height = S(34), Text = "保存并连接" };
-            save.Click += (s, e) => {
-                Uri updated;
-                if (!TeamAddress(input.Text, out updated))
-                {
-                    MessageBox.Show(form, "请输入合作服务器的 HTTPS 根地址。", "合作服务器");
-                    return;
-                }
-                try
-                {
-                    File.WriteAllText(Path.Combine(data, "team-server.txt"), updated.AbsoluteUri);
-                    if (!SameOrigin(updated, teamOrigin)) lastAuto = DateTime.MinValue;
-                    teamOrigin = updated;
-                    form.DialogResult = DialogResult.OK;
-                }
-                catch (IOException ex) { MessageBox.Show(form, ex.Message, "保存失败"); }
-            };
-            form.Controls.AddRange(new Control[] { hint, input, save });
-            form.AcceptButton = save;
-            if (form.ShowDialog(this) == DialogResult.OK) SelectTeam();
         }
     }
 
@@ -292,20 +320,11 @@ internal sealed class Polylogue : Form
     private void OnNavigation(object sender, CoreWebView2NavigationStartingEventArgs args)
     {
         Uri target;
-        if (Uri.TryCreate(args.Uri, UriKind.Absolute, out target) && SameOrigin(target, teamOrigin))
-            return;
-        args.Cancel = true;
-    }
-
-    private void SelectTeam()
-    {
-        if (teamOrigin == null)
+        if (Uri.TryCreate(args.Uri, UriKind.Absolute, out target) && SameOrigin(target, DefaultOrigin))
         {
-            ConfigureServer();
+            navigationId = args.NavigationId;
             return;
         }
-        SetConnected(true);
-        status.Text = "正在连接合作服务器…";
-        view.CoreWebView2.Navigate(teamOrigin.AbsoluteUri);
+        args.Cancel = true;
     }
 }

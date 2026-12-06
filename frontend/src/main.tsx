@@ -24,7 +24,6 @@ const OwnerTransferPage = lazy(() => import('./pages/OwnerTransfer').then((m) =>
 const AdminInvitesPage = lazy(() => import('./pages/AdminInvites').then((m) => ({ default: m.AdminInvitesPage })))
 const AdminMembersPage = lazy(() => import('./pages/AdminMembers').then((m) => ({ default: m.AdminMembersPage })))
 const AdminAuditPage = lazy(() => import('./pages/AdminAudit').then((m) => ({ default: m.AdminAuditPage })))
-const AdminSettingsPage = lazy(() => import('./pages/AdminSettings').then((m) => ({ default: m.AdminSettingsPage })))
 const AgentsPage = lazy(() => import('./pages/Agents').then((m) => ({ default: m.AgentsPage })))
 const ExtensionsPage = lazy(() => import('./pages/Extensions').then((m) => ({ default: m.ExtensionsPage })))
 const UsagePage = lazy(() => import('./pages/Usage').then((m) => ({ default: m.UsagePage })))
@@ -80,7 +79,6 @@ async function bootstrap() {
                     <Route path="/admin/invites" element={<Suspense fallback={<Fallback />}><AdminInvitesPage /></Suspense>} />
                     <Route path="/admin/members" element={<Suspense fallback={<Fallback />}><AdminMembersPage /></Suspense>} />
                     <Route path="/admin/audit" element={<Suspense fallback={<Fallback />}><AdminAuditPage /></Suspense>} />
-                    <Route path="/admin/settings" element={<Suspense fallback={<Fallback />}><AdminSettingsPage /></Suspense>} />
                     <Route path="/agents" element={<Suspense fallback={<Fallback />}><AgentsPage /></Suspense>} />
                     <Route path="/extensions" element={<Suspense fallback={<Fallback />}><ExtensionsPage /></Suspense>} />
                     <Route path="/usage" element={<Suspense fallback={<Fallback />}><UsagePage /></Suspense>} />

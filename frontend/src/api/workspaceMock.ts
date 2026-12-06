@@ -1,3 +1,4 @@
+import { findMentions } from './mentions'
 /**
  * 工作台的模拟后端（VITE_MOCK=1）。行为就是契约 v1.0 第 7–10 节的参考实现。
  *
@@ -588,9 +589,10 @@ export const workspaceMock: WorkspaceApi = {
         default_agent_ids: Array.isArray(raw.default_agent_ids) ? raw.default_agent_ids : [],
         session_flows: raw.session_flows && typeof raw.session_flows === 'object' ? raw.session_flows : {},
         session_targets: raw.session_targets && typeof raw.session_targets === 'object' ? raw.session_targets : {},
+        pinned_session_ids: Array.isArray(raw.pinned_session_ids) ? raw.pinned_session_ids : [],
       })
     } catch {
-      return delay({ default_agent_ids: [], session_flows: {}, session_targets: {} })
+      return delay({ default_agent_ids: [], session_flows: {}, session_targets: {}, pinned_session_ids: [] })
     }
   },
   async savePreferences(patch) {
@@ -599,6 +601,7 @@ export const workspaceMock: WorkspaceApi = {
       default_agent_ids: patch.default_agent_ids ?? cur.default_agent_ids,
       session_flows: { ...cur.session_flows, ...(patch.session_flows ?? {}) },
       session_targets: { ...cur.session_targets, ...(patch.session_targets ?? {}) },
+      pinned_session_ids: patch.pinned_session_ids ?? cur.pinned_session_ids,
     }
     try { localStorage.setItem('polylogue.mockPrefs.v1', JSON.stringify(next)) } catch { /* ignore */ }
     return delay(next)
@@ -868,8 +871,12 @@ export const workspaceMock: WorkspaceApi = {
     if (!active.length && input.flow !== 'direct') throw new ApiError(400, 'no_agent', '至少选择一个已启用的 Agent')
     const minimum: Partial<Record<Flow, number>> = { pipe: 2, cross: 3, debate: 3, round: 2 }
     if (active.length < (minimum[input.flow] ?? 0)) throw new ApiError(400, 'invalid_flow', `${{ direct: '', pipe: '流水线', cross: '交叉验证', debate: '辩论', round: '圆桌' }[input.flow]}至少需要 ${minimum[input.flow]} 个 Agent`)
+    const mentioned_user_ids = [...new Set(
+      findMentions(input.content, st.session.members, [], MOCK_ME.id).map((hit) => hit.id),
+    )]
     const p: Post = { id: uid('p_'), session_id: id, author_id: MOCK_ME.id, content: input.content, created_at: now(), flow: input.flow,
-      agent_ids: active, attachments: input.attachments, handoff_task_id: input.handoff_task_id ?? null, client_id: input.client_id ?? null }
+      agent_ids: active, attachments: input.attachments, handoff_task_id: input.handoff_task_id ?? null, client_id: input.client_id ?? null,
+      mentioned_user_ids }
     st.posts.push(p)
     st.session.flow = input.flow
     emit(st, { type: 'post', post: p })

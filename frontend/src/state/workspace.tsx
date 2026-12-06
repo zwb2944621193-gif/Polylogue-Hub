@@ -20,13 +20,14 @@ import {
 import { useSession } from './session'
 import { useToast } from './toast'
 
-const EMPTY_PREFS: UserPreferences = { default_agent_ids: [], session_flows: {}, session_targets: {} }
+const EMPTY_PREFS: UserPreferences = { default_agent_ids: [], session_flows: {}, session_targets: {}, pinned_session_ids: [] }
 
 interface Workspace {
   agents: Agent[]
   sessions: SessionSummary[]
   presets: ProviderPreset[]
   prefs: UserPreferences
+  pinsBusy: boolean
   refreshAgents(): Promise<void>
   refreshSessions(): Promise<void>
   updatePrefs(patch: Partial<UserPreferences>): Promise<void>
@@ -43,21 +44,44 @@ function WorkspaceData({ children, signedIn }: { children: ReactNode; signedIn: 
   const [sessions, setSessions] = useState<SessionSummary[]>([])
   const [presets, setPresets] = useState<ProviderPreset[]>([])
   const [prefs, setPrefs] = useState<UserPreferences>(EMPTY_PREFS)
+  const [pinsBusy, setPinsBusy] = useState(true)
+  const prefsQueue = useRef(Promise.resolve())
+  const prefsRevision = useRef(0)
+  const pinWrite = useRef(false)
   const lastSyncRef = useRef(0)
 
   const refreshAgents = useCallback(async () => { setAgents(await ws.agents()) }, [])
   const refreshSessions = useCallback(async () => { setSessions(await ws.sessions()) }, [])
-  const refreshPrefs = useCallback(async () => { setPrefs(await ws.preferences()) }, [])
-  const updatePrefs = useCallback(async (patch: Partial<UserPreferences>) => {
-    setPrefs((cur) => ({
-      default_agent_ids: patch.default_agent_ids ?? cur.default_agent_ids,
-      session_flows: patch.session_flows ? { ...cur.session_flows, ...patch.session_flows } : cur.session_flows,
-      session_targets: patch.session_targets ? { ...cur.session_targets, ...patch.session_targets } : cur.session_targets,
-    }))
-    try {
-      const saved = await ws.savePreferences(patch)
+  const refreshPrefs = useCallback(async () => {
+    const revision = prefsRevision.current
+    await prefsQueue.current
+    const saved = await ws.preferences()
+    if (revision === prefsRevision.current) {
       setPrefs(saved)
-    } catch { /* 兼容旧后端时保留本地状态 */ }
+      if (!pinWrite.current) setPinsBusy(false)
+    }
+  }, [])
+  const updatePrefs = useCallback(async (patch: Partial<UserPreferences>) => {
+    const savingPins = patch.pinned_session_ids !== undefined
+    if (savingPins) {
+      if (pinWrite.current) return
+      pinWrite.current = true
+      setPinsBusy(true)
+    }
+    prefsRevision.current += 1
+    const save = prefsQueue.current.then(async () => {
+      setPrefs(await ws.savePreferences(patch))
+      if (!pinWrite.current) setPinsBusy(false)
+    })
+    prefsQueue.current = save.catch(() => {})
+    try {
+      await save
+    } finally {
+      if (savingPins) {
+        pinWrite.current = false
+        setPinsBusy(false)
+      }
+    }
   }, [])
 
   useEffect(() => {
@@ -86,8 +110,8 @@ function WorkspaceData({ children, signedIn }: { children: ReactNode; signedIn: 
   }, [signedIn, refreshAgents, refreshSessions, refreshPrefs])
 
   const value = useMemo(
-    () => ({ agents, sessions, presets, prefs, refreshAgents, refreshSessions, updatePrefs }),
-    [agents, sessions, presets, prefs, refreshAgents, refreshSessions, updatePrefs],
+    () => ({ agents, sessions, presets, prefs, pinsBusy, refreshAgents, refreshSessions, updatePrefs }),
+    [agents, sessions, presets, prefs, pinsBusy, refreshAgents, refreshSessions, updatePrefs],
   )
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>
 }

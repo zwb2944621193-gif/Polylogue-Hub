@@ -68,7 +68,7 @@ export function NotificationsPage() {
   const visibleNotices = filter === 'todo'
     ? notifications.filter((n) => ['approval', 'verify', 'transfer', 'review_stale', 'conflict'].includes(n.kind))
     : filter === 'system'
-      ? notifications.filter((n) => n.kind === 'role' || n.kind === 'info')
+      ? notifications.filter((n) => n.kind === 'role' || n.kind === 'info' || n.kind === 'mention')
       : notifications
 
   return (
@@ -168,7 +168,7 @@ export function NotificationsPage() {
               <p className="muted" style={{ fontSize: 12.5 }}>{n.body}</p>
               {n.sessionId && (
                 <div className="row">
-                  <Link className="btn btn-quiet sm" to={n.kind === 'review_stale' ? '/reviews' : `/s/${n.sessionId}`}>
+                  <Link className="btn btn-quiet sm" to={n.kind === 'review_stale' ? '/reviews' : `/s/${n.sessionId}?from=notice`}>
                     前往查看 →
                   </Link>
                 </div>
@@ -179,7 +179,6 @@ export function NotificationsPage() {
           {todoCount === 0 && visibleNotices.length === 0 && (
             <div className="card empty-card">
               <b>没有新通知</b>
-              <p className="faint">有人需要你审批、请求验收、或有审阅结论变为待复核时，会第一时间出现在这里。</p>
             </div>
           )}
         </div>

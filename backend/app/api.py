@@ -47,7 +47,6 @@ from .permissions import can, require_can, user_role
 from .schemas import (
     ChangePasswordInput,
     DeleteUserInput,
-    GlobalSettingsPatch,
     InviteInput,
     InvitePatch,
     Login,
@@ -64,13 +63,6 @@ from .schemas import (
 
 
 api = APIRouter()
-
-DEFAULT_GLOBAL_SETTINGS = dict(
-    default_model="",
-    egress_whitelist=["pypi.org", "registry.npmjs.org", "github.com"],
-    compliance_strict=False,
-    high_cost_modes_enabled=False,
-)
 
 DEFAULT_TEAM_BUDGETS = dict(
     team_budget_cny=None,
@@ -103,11 +95,6 @@ def required(db, collection, key, message):
     if not item:
         raise ApiError(404, "not_found", message)
     return item
-
-
-def _global_settings(db) -> dict:
-    stored = db.get("settings", "global_settings") or {}
-    return {**DEFAULT_GLOBAL_SETTINGS, **stored}
 
 
 def _team_budgets(db) -> dict:
@@ -454,7 +441,7 @@ async def revoke_invite(code: str, request: Request, user=Depends(current_user))
     return invite_view(entry)
 
 
-# ==================== WP2: 成员目录、两级管理员、预算、全局设置、审计 ====================
+# ==================== WP2: 成员目录、两级管理员、预算、审计 ====================
 
 
 @api.get("/api/users")
@@ -808,36 +795,6 @@ async def update_team_budgets(data: TeamBudgetPatch, request: Request, user=Depe
             target_type="setting",
             target_id="team_budgets",
             detail={"old": current, "new": updated},
-            ip=_client_ip(request),
-            device_name=_device_name(request),
-        )
-    return updated
-
-
-@api.get("/api/admin/settings")
-async def get_global_settings(request: Request, user=Depends(current_user)):
-    require_can(user, "settings.view_global", "只有管理员可以查看全局设置")
-    return _global_settings(request.app.state.db)
-
-
-@api.patch("/api/admin/settings")
-async def update_global_settings(data: GlobalSettingsPatch, request: Request, user=Depends(current_user)):
-    require_can(user, "settings.update_global", "只有主管理员可以修改全局设置")
-    verify_reauth(user, data.confirm_password, data.passkey_assertion)
-    db = request.app.state.db
-    current = _global_settings(db)
-    changes = data.model_dump(exclude_unset=True, exclude={"confirm_password", "passkey_assertion"})
-    updated = {**current, **{k: v for k, v in changes.items() if v is not None}}
-    with db.transaction():
-        db.put("settings", "global_settings", updated)
-        db.append_audit(
-            actor_id=user["id"],
-            actor_name=user["name"],
-            actor_role=user_role(user),
-            action="settings.update_global",
-            target_type="setting",
-            target_id="global_settings",
-            detail={"changes": changes},
             ip=_client_ip(request),
             device_name=_device_name(request),
         )

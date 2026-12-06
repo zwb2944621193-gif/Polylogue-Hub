@@ -228,14 +228,6 @@ export function SettingsPage() {
                   </div>
                   <Icon name="chevron" size={14} />
                 </Link>
-                <Link className="group-row link-row" to="/admin/settings">
-                  <Icon name="gear" size={16} style={{ color: 'var(--warn)' }} />
-                  <div className="grow">
-                    <b>全局设置</b>
-                    <small>{isOwner ? '团队默认模型、出网白名单、严格合规与高开销模式' : '查看团队全局配置（只读）'}</small>
-                  </div>
-                  <Icon name="chevron" size={14} />
-                </Link>
               </div>
             </div>
           )}
@@ -312,7 +304,6 @@ export function SettingsPage() {
                 <Icon name="lock" size={16} />
                 <div className="grow">
                   <b>通行密钥（面容 / 指纹一键登录与高风险确认）</b>
-                  <p className="faint" style={{ fontSize: 12 }}>后端 WebAuthn 通道将在下一阶段上线，目前敏感操作统一使用当场密码确认。</p>
                 </div>
                 <button className="btn btn-quiet sm" disabled>即将支持</button>
               </div>

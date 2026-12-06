@@ -289,8 +289,6 @@ export function InlineApprovalCard({
                 {item.run_id ? `批准 · #${item.run_id}` : '批准'}
               </button>
               <button className="btn btn-quiet sm" onClick={() => setDrawerOpen(true)}>详情</button>
-              <span className="sp" />
-              <span className="faint" style={{ fontSize: 11 }}>{identity || '账号级审批 · 多端同步'}</span>
             </div>
           )}
           {item.status !== 'pending' && (

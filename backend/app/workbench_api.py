@@ -40,9 +40,9 @@ from .workbench_billing import (agent_month_cost, agent_month_costs, cost_overvi
 from .workbench_extensions import BUILTINS, UPLOAD_SIZE, builtin, github_skill, parse_skill, uploaded_skill
 from .workbench_files import UPLOAD_LIMIT, clean_name, extract_archive
 from .workbench_memory import export_memory_markdown, memory_item, memory_view
-from .workbench_models import MODEL_ERRORS, ModelError, check_config, model_request, presets, test_model
+from .workbench_models import MODEL_ERRORS, ModelError, check_config, model_request, presets, redact, test_model
 from .workbench_state import (ACTIVE, COLORS, DEFAULT_POLICY, approval_view, can_call_agent, can_decide_approval, derive_repo_name,
-                              missing, public, safe_repo_url, session_policy, stamp, visible)
+                              missing, public, public_post, safe_repo_url, session_policy, stamp, visible)
 from .workbench_tools import HttpMcp
 
 
@@ -368,6 +368,20 @@ class PreferencesPatch(Input):
     default_agent_ids: list[Ident] | None = Field(default=None, max_length=24)
     session_flows: dict[Ident, Flow] | None = None
     session_targets: dict[Ident, list[Ident]] | None = None
+    pinned_session_ids: list[Ident] | None = Field(default=None, max_length=50)
+
+
+def _filter_pinned(state, uid: str, raw_ids) -> list[str]:
+    if not isinstance(raw_ids, list):
+        return []
+    result: list[str] = []
+    for rid in dict.fromkeys(r for r in raw_ids if isinstance(r, str)):
+        room = state.db.get("wb_rooms", rid)
+        if room and uid in (room.get("member_ids") or ()):
+            result.append(rid)
+        if len(result) >= 50:
+            break
+    return result
 
 
 def _load_prefs(state, uid):
@@ -376,7 +390,8 @@ def _load_prefs(state, uid):
     defaults = [aid for aid in raw.get("default_agent_ids", []) if aid in owned_ids]
     flows = {rid: fl for rid, fl in (raw.get("session_flows") or {}).items() if isinstance(rid, str) and fl in {"direct", "round", "pipe", "cross", "debate"}}
     targets = {rid: [aid for aid in aids if isinstance(aid, str)][:12] for rid, aids in (raw.get("session_targets") or {}).items() if isinstance(rid, str) and isinstance(aids, list)}
-    return dict(default_agent_ids=defaults, session_flows=flows, session_targets=targets)
+    pinned = _filter_pinned(state, uid, raw.get("pinned_session_ids") or [])
+    return dict(default_agent_ids=defaults, session_flows=flows, session_targets=targets, pinned_session_ids=pinned)
 
 
 @wb.get("/api/preferences")
@@ -387,21 +402,23 @@ async def get_preferences(user=Depends(current_user), state=Depends(work)):
 @wb.patch("/api/preferences")
 async def patch_preferences(data: PreferencesPatch, user=Depends(current_user), state=Depends(work)):
     uid = user["id"]
-    cur = _load_prefs(state, uid)
-    if data.default_agent_ids is not None:
-        owned_ids = {item["id"] for item in state.db.list("wb_agents") if item["owner_id"] == uid}
-        cur["default_agent_ids"] = [aid for aid in dict.fromkeys(data.default_agent_ids) if aid in owned_ids]
-    if data.session_flows is not None:
-        merged = dict(cur["session_flows"])
-        merged.update(data.session_flows)
-        # Keep most recent 100 sessions
-        cur["session_flows"] = dict(list(merged.items())[-100:])
-    if data.session_targets is not None:
-        merged = dict(cur["session_targets"])
-        for rid, aids in data.session_targets.items():
-            merged[rid] = list(dict.fromkeys(aids))[:12]
-        cur["session_targets"] = dict(list(merged.items())[-100:])
     with state.db.transaction():
+        cur = _load_prefs(state, uid)
+        if data.default_agent_ids is not None:
+            owned_ids = {item["id"] for item in state.db.list("wb_agents") if item["owner_id"] == uid}
+            cur["default_agent_ids"] = [aid for aid in dict.fromkeys(data.default_agent_ids) if aid in owned_ids]
+        if data.session_flows is not None:
+            merged = dict(cur["session_flows"])
+            merged.update(data.session_flows)
+            # Keep most recent 100 sessions
+            cur["session_flows"] = dict(list(merged.items())[-100:])
+        if data.session_targets is not None:
+            merged = dict(cur["session_targets"])
+            for rid, aids in data.session_targets.items():
+                merged[rid] = list(dict.fromkeys(aids))[:12]
+            cur["session_targets"] = dict(list(merged.items())[-100:])
+        if data.pinned_session_ids is not None:
+            cur["pinned_session_ids"] = _filter_pinned(state, uid, data.pinned_session_ids)
         state.db.put("wb_user_prefs", uid, dict(id=uid, updated_at=stamp(), **cur))
     return cur
 
@@ -1595,7 +1612,10 @@ def check_approval_text(state, uid, *texts):
     for agent in state.db.list("wb_agents"):
         if agent["owner_id"] != uid:
             continue
-        key = state.vault.open(agent.get("_secret"))
+        try:
+            key = state.vault.open(agent.get("_secret"))
+        except ModelError:
+            continue
         sensitive = (agent.get("base_url"), key if key and len(key) >= 8 else None)
         if any(value and value in text for value in sensitive for text in texts if text):
             raise ApiError(400, "sensitive_approval", "请先移除审批内容里的模型地址或密钥")
@@ -2128,6 +2148,62 @@ def plan(flow, agents_list):
         (len(agents_list) - 1, "裁判", agents_list[-1])]
 
 
+_MENTION_BOUNDARY = re.compile(r"""$|\s|[.,!?;:()\[\]{}<>"'`~，。！？；：（）【】《》“”‘’、…—/\\|+=*-]""")
+
+
+def _parse_mentions(state, room, text: str, author_id: str) -> list[str]:
+    if not text or "@" not in text:
+        return []
+    member_ids = [mid for mid in (room.get("member_ids") or ()) if mid != author_id]
+    if not member_ids:
+        return []
+    candidates: list[tuple[int, int, str, str]] = []
+    for mid in member_ids:
+        u = state.db.get("users", mid)
+        if not u or u.get("disabled"):
+            continue
+        name = (u.get("name") or "").strip()
+        if name:
+            candidates.append((-len(name), 0, name, mid))
+        username = (u.get("username") or "").strip()
+        if username and username != name:
+            candidates.append((-len(username), 1, username, mid))
+    candidates.sort(key=lambda item: (item[0], item[1]))
+    remaining = text
+    hits: list[tuple[int, str]] = []
+    for _neg_len, _prio, token, mid in candidates:
+        needle = f"@{token}"
+        start = 0
+        while True:
+            pos = remaining.find(needle, start)
+            if pos == -1:
+                break
+            end = pos + len(needle)
+            if _MENTION_BOUNDARY.match(text, end):
+                hits.append((pos, mid))
+                remaining = remaining[:pos] + ("\0" * len(needle)) + remaining[end:]
+                start = end
+            else:
+                start = pos + 1
+    hits.sort(key=lambda item: item[0])
+    return list(dict.fromkeys(mid for _pos, mid in hits))
+
+
+def _room_sensitive_tokens(state, room) -> tuple[str, ...]:
+    tokens: set[str] = set()
+    agent_ids = set((room.get("agent_states") or {}).keys()) | set(room.get("agent_ids") or ())
+    for aid in agent_ids:
+        agent = state.db.get("wb_agents", aid)
+        if not agent:
+            continue
+        if agent.get("base_url"):
+            tokens.add(agent["base_url"])
+        key = state.vault.open(agent.get("_secret"))
+        if key:
+            tokens.add(key)
+    return tuple(sorted(tokens, key=len, reverse=True))
+
+
 @wb.post("/api/sessions/{rid}/posts", status_code=201)
 async def post(rid: str, data: Post, user=Depends(current_user), state=Depends(work)):
     uid = user["id"]
@@ -2166,14 +2242,16 @@ async def post(rid: str, data: Post, user=Depends(current_user), state=Depends(w
     if data.client_id:
         for existing in state.db.room_records("wb_posts", rid):
             if existing.get("author_id") == uid and existing.get("client_id") == data.client_id:
-                return public(existing)
+                return public_post(existing)
     instant = stamp()
     branch_id = data.branch_id or room.get("active_branch_id")
     if data.branch_id:
         branch_for(state, room, data.branch_id)
+    mention_ids = _parse_mentions(state, room, data.content, uid)
     post_data = dict(id=new_id("p"), session_id=rid, branch_id=branch_id, author_id=uid, created_at=instant,
                      content=data.content, flow=data.flow, agent_ids=targets, attachments=routes,
-                     handoff_task_id=data.handoff_task_id, client_id=data.client_id, _private=uid if private else None)
+                     handoff_task_id=data.handoff_task_id, client_id=data.client_id,
+                     mentioned_user_ids=mention_ids, _private=uid if private else None)
     users = {u["id"]: u["name"] for u in state.db.list("users")}
     new_tasks = []
     for step, stage, aid in plan(data.flow, targets):
@@ -2194,7 +2272,7 @@ async def post(rid: str, data: Post, user=Depends(current_user), state=Depends(w
         if data.client_id:
             for existing in state.db.room_records("wb_posts", rid):
                 if existing.get("author_id") == uid and existing.get("client_id") == data.client_id:
-                    return public(existing)
+                    return public_post(existing)
         state.db.put("wb_posts", post_data["id"], post_data)
         for task in new_tasks:
             state.db.put("wb_tasks", task["id"], task)
@@ -2202,6 +2280,20 @@ async def post(rid: str, data: Post, user=Depends(current_user), state=Depends(w
             room["updated_at"] = instant
             state.db.put("wb_rooms", rid, room)
     state.emit(room, "post", post_data)
+    if not private and mention_ids:
+        preview = redact(data.content, _room_sensitive_tokens(state, room))[:60]
+        mention_event = dict(
+            type="mention",
+            session_id=rid,
+            post_id=post_data["id"],
+            author_id=uid,
+            author_name=user["name"],
+            mentioned_user_ids=mention_ids,
+            preview=preview,
+            created_at=instant,
+        )
+        for target_uid in mention_ids:
+            state.notify_user(target_uid, mention_event)
     for task in new_tasks:
         state.emit(room, "task", task)
     state.changed(room)
@@ -2210,7 +2302,7 @@ async def post(rid: str, data: Post, user=Depends(current_user), state=Depends(w
         state.spawn(state.auto_route(room, post_data))
     if session_policy(room)["memory_auto"]:
         state.spawn(state.remember(rid, post_data))
-    return public(post_data)
+    return public_post(post_data)
 
 
 def task_for(state, rid, tid, uid):

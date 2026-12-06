@@ -2,7 +2,6 @@ import type { Api, UserConnection } from './client'
 import type {
   AuditLogItem,
   AuthSession,
-  GlobalSettings,
   Invite,
   OwnerTransferPending,
   TeamBudgets,
@@ -233,12 +232,6 @@ const sessionsByUser = new Map<string, AuthSession[]>([
 
 let pendingTransfer: OwnerTransferPending | null = null
 let teamBudgets: TeamBudgets = { team_budget_cny: 1500, per_user_limit_cny: 400 }
-let globalSettings: GlobalSettings = {
-  default_model: 'claude-sonnet-5-5',
-  egress_whitelist: ['pypi.org', 'registry.npmjs.org', 'github.com'],
-  compliance_strict: false,
-  high_cost_modes_enabled: true,
-}
 
 let auditLogs: AuditLogItem[] = [
   { id: 'aud_1', at: ago(1), actor_id: 'u_lin', actor_name: '林小舟', actor_role: 'owner', action: 'approval.decide', target_type: 'approval', target_id: 'ap_init', ip: '127.0.0.1', device_name: 'iPhone · Safari', detail: { decision: 'approve', kind: 'git_merge' } },
@@ -761,22 +754,6 @@ export const mockApi: Api = {
     teamBudgets = { ...teamBudgets, ...patch }
     pushAudit(acc, 'budget.update_team_limits', 'setting', 'team_budgets', teamBudgets as unknown as Record<string, unknown>)
     return delay(teamBudgets)
-  },
-
-  async globalSettings() {
-    const acc = getCurrentAccount()
-    if (acc.role === 'member') throw new ApiError(403, 'forbidden', '只有管理员可以查看全局设置')
-    return delay(globalSettings)
-  },
-
-  async updateGlobalSettings(patch) {
-    const acc = getCurrentAccount()
-    if (acc.role !== 'owner') throw new ApiError(403, 'forbidden', '只有主管理员可以修改全局设置')
-    verifyReauth(acc, patch.confirm_password)
-    const { confirm_password: _c, ...rest } = patch
-    globalSettings = { ...globalSettings, ...rest }
-    pushAudit(acc, 'settings.update_global', 'setting', 'global_settings', rest as Record<string, unknown>)
-    return delay(globalSettings)
   },
 
   async auditLogs(limit = 200) {

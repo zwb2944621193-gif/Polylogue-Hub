@@ -56,11 +56,30 @@ function AdminInvitesInner() {
 
   // 作废确认抽屉
   const [revoking, setRevoking] = useState<Invite | null>(null)
+  // 行内备注编辑（直接对接 PATCH /api/invites/{code}）
+  const [noteEdit, setNoteEdit] = useState<{ code: string; value: string } | null>(null)
+  const [savingNote, setSavingNote] = useState(false)
+
+  async function saveNote(code: string, value: string) {
+    if (savingNote) return
+    setSavingNote(true)
+    try {
+      const updated = await api.updateInvite(code, { note: value.trim() })
+      setList((l) => l.map((i) => (i.code === code ? { ...i, ...updated } : i)))
+      setNoteEdit(null)
+      toast('备注已更新')
+    } catch (e) {
+      toast((e as Error).message)
+    } finally {
+      setSavingNote(false)
+    }
+  }
 
   const load = useCallback(async () => {
     try {
       const items = await api.invites()
-      setList(items)
+      // 已作废的邀请码不再出现在表单里（历史永久保留在不可删除的审计日志中）
+      setList(items.filter((i) => i.status !== 'revoked'))
     } catch (e) {
       toast((e as Error).message)
     } finally {
@@ -81,13 +100,13 @@ function AdminInvitesInner() {
     all: list.length,
     active: list.filter((i) => i.status === 'active').length,
     exhausted: list.filter((i) => i.status === 'exhausted').length,
-    closed: list.filter((i) => i.status === 'expired' || i.status === 'revoked').length,
+    closed: list.filter((i) => i.status === 'expired').length,
   }), [list])
 
   const visible = useMemo(() => {
     if (filter === 'active') return list.filter((i) => i.status === 'active')
     if (filter === 'exhausted') return list.filter((i) => i.status === 'exhausted')
-    if (filter === 'closed') return list.filter((i) => i.status === 'expired' || i.status === 'revoked')
+    if (filter === 'closed') return list.filter((i) => i.status === 'expired')
     return list
   }, [list, filter])
 
@@ -133,9 +152,10 @@ function AdminInvitesInner() {
     if (!revoking) return
     try {
       await api.revokeInvite(revoking.code)
+      const code = revoking.code
+      setList((l) => l.filter((i) => i.code !== code))
       setRevoking(null)
-      await load()
-      toast(`邀请码 ${fmtCode(revoking.code)} 已作废（历史记录仍保留）`)
+      toast(`邀请码 ${fmtCode(code)} 已作废（历史记录仍保留在审计日志）`)
     } catch (e) {
       toast((e as Error).message)
     }
@@ -304,7 +324,7 @@ function AdminInvitesInner() {
               ['all', `全部 (${counts.all})`],
               ['active', `可用 (${counts.active})`],
               ['exhausted', `已用完 (${counts.exhausted})`],
-              ['closed', `过期与作废 (${counts.closed})`],
+              ['closed', `过期 (${counts.closed})`],
             ] as const).map(([k, l]) => (
               <button key={k} aria-pressed={filter === k} onClick={() => setFilter(k)}>{l}</button>
             ))}
@@ -325,12 +345,12 @@ function AdminInvitesInner() {
           <div className="col gap3">
             {visible.map((inv) => {
               const st = STATUS_META[inv.status] ?? STATUS_META.active
-              const canRevoke = inv.status !== 'revoked' && (isOwner || inv.created_by === user?.id)
+              const canManage = isOwner || inv.created_by === user?.id
               const isOpen = expanded === inv.code
               return (
                 <div key={inv.code} className="card tight invite-card">
                   <div className="row wrap">
-                    <span className="invite-code mono" style={inv.status === 'revoked' || inv.status === 'expired' ? { opacity: 0.6, textDecoration: 'line-through' } : undefined}>
+                    <span className="invite-code mono" style={inv.status === 'expired' ? { opacity: 0.6, textDecoration: 'line-through' } : undefined}>
                       {fmtCode(inv.code)}
                     </span>
                     <span className={`badge ${st.cls}`}>{st.label}</span>
@@ -343,19 +363,40 @@ function AdminInvitesInner() {
                   </div>
 
                   <div className="row wrap" style={{ fontSize: 12.5 }}>
-                    <b>{inv.note || <span className="faint">无备注</span>}</b>
+                    {noteEdit?.code === inv.code ? (
+                      <span className="row" style={{ gap: 4 }}>
+                        <input
+                          className="input sm"
+                          style={{ width: 200 }}
+                          maxLength={40}
+                          autoFocus
+                          value={noteEdit.value}
+                          aria-label="邀请码备注"
+                          placeholder="备注（≤40 字）"
+                          onChange={(e) => setNoteEdit({ code: inv.code, value: e.target.value })}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') { e.preventDefault(); saveNote(inv.code, noteEdit.value) }
+                            if (e.key === 'Escape') { e.preventDefault(); setNoteEdit(null) }
+                          }}
+                        />
+                        <button className="btn btn-pri sm" disabled={savingNote} onClick={() => saveNote(inv.code, noteEdit.value)}>保存</button>
+                        <button className="btn btn-quiet sm" onClick={() => setNoteEdit(null)}>取消</button>
+                      </span>
+                    ) : (
+                      <>
+                        <b>{inv.note || <span className="faint">无备注</span>}</b>
+                        {canManage && <button className="icon-btn xs" title="修改备注" aria-label={`修改备注：${fmtCode(inv.code)}`} disabled={savingNote}
+                          onClick={() => setNoteEdit({ code: inv.code, value: inv.note ?? '' })}>
+                          <Icon name="edit" size={11} />
+                        </button>}
+                      </>
+                    )}
                     <span className="faint">·</span>
                     <span className="faint">创建人：{inv.created_by_name || '管理员'}</span>
                     <span className="faint">·</span>
                     <span className="faint">创建于 {fmtDateTime(inv.created_at)}</span>
                     {inv.expires_at && <span className="faint">· 截止 {fmtDateTime(inv.expires_at)}</span>}
                   </div>
-
-                  {inv.status === 'revoked' && (
-                    <div className="faint" style={{ fontSize: 12 }}>
-                      已由 {inv.revoked_by_name || '管理员'} 于 {inv.revoked_at ? fmtDateTime(inv.revoked_at) : ''} 作废
-                    </div>
-                  )}
 
                   <div className="row wrap">
                     <button className="btn btn-quiet sm" onClick={() => setExpanded(isOpen ? null : inv.code)}>
@@ -368,13 +409,13 @@ function AdminInvitesInner() {
                       </>
                     )}
                     <span className="sp" />
-                    {canRevoke ? (
+                    {canManage ? (
                       <button className="btn btn-no sm" onClick={() => setRevoking(inv)}>作废</button>
-                    ) : inv.status !== 'revoked' ? (
+                    ) : (
                       <span className="faint" style={{ fontSize: 11.5 }}>
                         <Icon name="lock" size={11} /> 他人生成，仅主管理员可作废
                       </span>
-                    ) : null}
+                    )}
                   </div>
 
                   {isOpen && (

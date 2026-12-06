@@ -179,9 +179,6 @@ export function MemoryPanel({ sessionId, pushed }: { sessionId: string; pushed?:
         </>
       )}
 
-      <div className="mem-foot faint">
-        <Icon name="memory" size={12} /> 仅已确认的记忆会注入 Agent 上下文{mem.context_tokens ? `（约 ${mem.context_tokens.toLocaleString()} Token）` : ''}
-      </div>
       {old > 0 && <button className="link-quiet" onClick={() => setShowOld((v) => !v)}>{showOld ? '隐藏' : '显示'}已过期或被取代的 {old} 条</button>}
     </div>
   )

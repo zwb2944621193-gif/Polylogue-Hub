@@ -130,6 +130,8 @@ npm run dev
 
 ### Windows 桌面端
 
+2.2 桌面版默认连接 `https://119.45.71.176/`。如果 Windows 无法验证服务器证书，可通过受信渠道向部署管理员取得叶证书的 SHA-256 指纹，将每条指纹单独写入 `%LocalAppData%\Polylogue\cert-sha256.txt`，再点击「重试」。也可随程序提供同名文件。
+
 ```powershell
 pwsh desktop/Build.ps1 -Sdk <WebView2 SDK 目录>
 pwsh desktop/Build-Setup.ps1 -Payload <payload.zip> -Output Polylogue-Setup.exe

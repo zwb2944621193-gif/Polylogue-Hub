@@ -342,7 +342,6 @@ export function AgentMapPage() {
               })}
               {!queue.length && <p className="faint amap-empty">{wtErr ? '无法读取该房间的工作树。' : '队列为空：没有进行中或待审阅的工作树。'}</p>}
             </div>
-            <p className="faint amap-foot">批量与二分由 2.2 后端执行（merge_verify.py 扩展 build_batch_candidate / verify_batch / bisect_batch）；当前页面只做只读预览，审批与合并仍在工作台和审阅页完成。</p>
           </>
         )}
 
@@ -397,7 +396,6 @@ export function AgentMapPage() {
                 </div>
               </article>
             ))}
-            <p className="faint amap-foot">完整工程规划见仓库 docs/roadmap-v2.2.md（数据模型、协议、排期与验收标准，约 6 周 / 两人）。</p>
           </div>
         )}
       </div>
