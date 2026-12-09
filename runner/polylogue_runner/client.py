@@ -44,10 +44,10 @@ class Client:
         self.stream_transport = stream_transport or self._http_stream
         self.opener = build_opener(NoRedirect())
 
-    def _http(self, path, payload, headers):
+    def _http(self, path, payload, headers, timeout=30):
         request = Request(self.server + path, data=encode(payload), headers=headers, method="POST")
         try:
-            with self.opener.open(request, timeout=30) as reply:
+            with self.opener.open(request, timeout=timeout) as reply:
                 return json.load(reply)
         except HTTPError as exc:
             try:
@@ -65,7 +65,9 @@ class Client:
             headers["Authorization"] = "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode()
         return headers
 
-    def post(self, path, payload):
+    def post(self, path, payload, timeout=30):
+        if self.transport == self._http:
+            return self._http("/api/runner/v1/" + path, payload, self.headers(), timeout=timeout)
         return self.transport("/api/runner/v1/" + path, payload, self.headers())
 
     def _http_stream(self, path, body, headers):

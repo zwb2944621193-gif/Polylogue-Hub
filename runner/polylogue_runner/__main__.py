@@ -1,5 +1,6 @@
 import argparse
 import getpass
+import logging
 from pathlib import Path
 import sys
 
@@ -66,6 +67,7 @@ def main(argv=None):
                 raise
             print("Server reachable; device token accepted")
         return
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     Supervisor(config, Client(config.data), drivers).run(args.once)
 
 

@@ -40,10 +40,11 @@ class Heartbeat:
     def post(self, path, payload):
         while time.monotonic() < self.deadline:
             try:
-                return self.client.post(self.prefix + path, payload)
+                return self.client.post(self.prefix + path, payload, timeout=12)
             except RemoteError as exc:
                 if exc.status and exc.status < 500 and exc.status != 429:
                     raise
+                logger.warning("Runner heartbeat retry for %s%s: %s", self.prefix, path, exc)
                 time.sleep(min(1, self.interval))
         raise RemoteError(409, "lease_lost")
 
@@ -79,8 +80,7 @@ class Heartbeat:
                     self.flush()
                     last = time.monotonic()
         except RemoteError as exc:
-            if not lease_unavailable(exc):
-                logger.error("Runner heartbeat failed for %s: %s", self.prefix, exc)
+            logger.error("Runner heartbeat failed for %s: %s (detail=%s)", self.prefix, exc, exc.detail)
             self.lost.set()
         except Exception as exc:
             logger.error("Runner heartbeat failed for %s: %s", self.prefix, self.buffer.clean(str(exc)))
