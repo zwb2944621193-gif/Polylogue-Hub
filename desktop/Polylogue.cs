@@ -1,8 +1,11 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
@@ -24,6 +27,8 @@ internal sealed class Polylogue : Form
     private bool initialized;
     private ulong navigationId;
     private DateTime lastAuto = DateTime.MinValue;
+    private readonly object runnerLock = new object();
+    private Process runnerProcess;
 
     [STAThread]
     public static void Main()
@@ -94,6 +99,7 @@ internal sealed class Polylogue : Form
         LayoutOffline();
 
         Shown += Connect;
+        Shown += (s, e) => TryStartRunner();
     }
 
     private void LayoutOffline()
@@ -307,8 +313,153 @@ internal sealed class Polylogue : Form
                 catch (Exception) { }
             }
             lastAuto = DateTime.UtcNow;
+            TryStartRunner();
             return true;
         }
+    }
+
+    private static string GetRunnerHome()
+    {
+        var configured = Environment.GetEnvironmentVariable("POLYLOGUE_RUNNER_HOME");
+        if (!string.IsNullOrWhiteSpace(configured)) return Path.GetFullPath(configured.Trim());
+        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".polylogue-runner");
+    }
+
+    private static bool IsRunnerDeviceBound(string runnerHome)
+    {
+        try
+        {
+            var configPath = Path.Combine(runnerHome, "config.json");
+            if (!File.Exists(configPath)) return false;
+            var json = File.ReadAllText(configPath, Encoding.UTF8);
+            var serverMatch = Regex.Match(json, "\"server\"\\s*:\\s*\"([^\"]+)\"");
+            var tokenMatch = Regex.Match(json, "\"token\"\\s*:\\s*\"([^\"]+)\"");
+            if (!serverMatch.Success || !tokenMatch.Success) return false;
+            var server = serverMatch.Groups[1].Value.Trim();
+            var token = tokenMatch.Groups[1].Value.Trim();
+            return (server.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
+                    server.StartsWith("http://", StringComparison.OrdinalIgnoreCase)) &&
+                   token.IndexOf('.') > 0;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    private static string FindRunnerWorkingDirectory()
+    {
+        var baseDir = AppDomain.CurrentDomain.BaseDirectory;
+        var parentDir = Directory.GetParent(baseDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+        var candidates = new List<string>();
+        if (parentDir != null) candidates.Add(Path.Combine(parentDir.FullName, "runner"));
+        candidates.Add(Path.Combine(baseDir, "runner"));
+        foreach (var dir in candidates)
+        {
+            if (File.Exists(Path.Combine(dir, "polylogue_runner", "__main__.py")))
+                return dir;
+        }
+        return null;
+    }
+
+    private static void AppendRunnerLog(string logPath, string line)
+    {
+        if (string.IsNullOrEmpty(line)) return;
+        try
+        {
+            File.AppendAllText(logPath, "[" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "] " + line + Environment.NewLine, Encoding.UTF8);
+        }
+        catch (Exception) { }
+    }
+
+    private void TryStartRunner()
+    {
+        lock (runnerLock)
+        {
+            try
+            {
+                if (runnerProcess != null && !runnerProcess.HasExited) return;
+                var runnerHome = GetRunnerHome();
+                if (!IsRunnerDeviceBound(runnerHome)) return;
+
+                var runnerDir = FindRunnerWorkingDirectory();
+                var logPath = Path.Combine(runnerHome, "desktop-runner.log");
+                var startInfo = new ProcessStartInfo
+                {
+                    FileName = "python",
+                    Arguments = "-u -m polylogue_runner run",
+                    WorkingDirectory = runnerDir ?? runnerHome,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    StandardOutputEncoding = Encoding.UTF8,
+                    StandardErrorEncoding = Encoding.UTF8,
+                };
+                if (!string.IsNullOrEmpty(runnerDir))
+                {
+                    var existingPyPath = startInfo.EnvironmentVariables["PYTHONPATH"];
+                    startInfo.EnvironmentVariables["PYTHONPATH"] = string.IsNullOrEmpty(existingPyPath)
+                        ? runnerDir
+                        : runnerDir + Path.PathSeparator + existingPyPath;
+                }
+                if (string.IsNullOrEmpty(startInfo.EnvironmentVariables["POLYLOGUE_GATEWAY_USER"]) ||
+                    string.IsNullOrEmpty(startInfo.EnvironmentVariables["POLYLOGUE_GATEWAY_PASSWORD"]))
+                {
+                    string gwUser, gwPass;
+                    if (LoadCredential(out gwUser, out gwPass))
+                    {
+                        startInfo.EnvironmentVariables["POLYLOGUE_GATEWAY_USER"] = gwUser;
+                        startInfo.EnvironmentVariables["POLYLOGUE_GATEWAY_PASSWORD"] = gwPass;
+                    }
+                }
+
+                var proc = new Process { StartInfo = startInfo, EnableRaisingEvents = true };
+                proc.OutputDataReceived += (s, e) => AppendRunnerLog(logPath, e.Data);
+                proc.ErrorDataReceived += (s, e) => AppendRunnerLog(logPath, e.Data);
+                if (proc.Start())
+                {
+                    AppendRunnerLog(logPath, "Auto-started Runner (PID " + proc.Id + ") from Polylogue Desktop.");
+                    proc.BeginOutputReadLine();
+                    proc.BeginErrorReadLine();
+                    runnerProcess = proc;
+                }
+                else
+                {
+                    proc.Dispose();
+                }
+            }
+            catch (Exception ex)
+            {
+                try { AppendRunnerLog(Path.Combine(GetRunnerHome(), "desktop-runner.log"), "Auto-start Runner failed: " + ex.Message); }
+                catch (Exception) { }
+            }
+        }
+    }
+
+    private void StopRunner()
+    {
+        lock (runnerLock)
+        {
+            if (runnerProcess == null) return;
+            try
+            {
+                if (!runnerProcess.HasExited)
+                    runnerProcess.Kill();
+            }
+            catch (Exception) { }
+            finally
+            {
+                try { runnerProcess.Dispose(); } catch (Exception) { }
+                runnerProcess = null;
+            }
+        }
+    }
+
+    protected override void OnFormClosed(FormClosedEventArgs e)
+    {
+        StopRunner();
+        base.OnFormClosed(e);
     }
 
     private static bool SameOrigin(Uri uri, Uri origin)

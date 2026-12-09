@@ -31,3 +31,14 @@ foreach ($file in $files) {
         Copy-Item -LiteralPath $file -Destination $outputPath -Force
     }
 }
+$repoRoot = Split-Path -Parent $PSScriptRoot
+$runnerSrc = Join-Path $repoRoot 'runner\polylogue_runner'
+$outputParent = Split-Path -Parent $outputPath
+if ((Test-Path -LiteralPath $runnerSrc -PathType Container) -and ($outputParent -ne $repoRoot)) {
+    $runnerDst = Join-Path $outputParent 'runner\polylogue_runner'
+    New-Item -ItemType Directory -Path (Split-Path -Parent $runnerDst) -Force | Out-Null
+    if (Test-Path -LiteralPath $runnerDst) {
+        Remove-Item -LiteralPath $runnerDst -Recurse -Force
+    }
+    Copy-Item -LiteralPath $runnerSrc -Destination $runnerDst -Recurse -Force
+}
