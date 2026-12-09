@@ -127,7 +127,16 @@ class Supervisor:
     def run(self, once=False):
         with self.workspace.lock():
             self.workspace.cleanup()
-            self.hello()
+            while True:
+                try:
+                    self.hello()
+                    break
+                except RemoteError as exc:
+                    if once or (exc.status and exc.status < 500 and exc.status != 429):
+                        raise
+                    logger.warning("Runner hello retry: %s", exc)
+                    time.sleep(2)
+            logger.info("Runner online; waiting for jobs")
             while True:
                 try:
                     claim = self.client.post("claim", {"wait_s": 0 if once else 20})
