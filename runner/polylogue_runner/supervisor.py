@@ -1,4 +1,5 @@
 import logging
+import os
 from dataclasses import asdict
 from datetime import datetime, timezone
 import platform
@@ -14,6 +15,12 @@ from .workspace import WorkspaceError
 
 
 logger = logging.getLogger(__name__)
+
+WINDOWS_WRITE_HINT = (
+    "【Windows 环境规则】禁止通过 PowerShell 命令行或管道调用 apply_patch（会触发 Windows error 206 命令行超长或参数错误）。"
+    "创建或修改文件请直接使用 PowerShell 的 Set-Content / Add-Content（-Encoding UTF8，大文件可分段追加）或 node 脚本写盘；"
+    "同一种写入方式若连续失败 2 次必须立刻更换方案，禁止重复重试。\n\n"
+)
 
 
 def lease_unavailable(error):
@@ -214,6 +221,8 @@ class Supervisor:
                 prompt = run["prompt"]
                 if handoff and run["publish"].get("continue"):
                     prompt = self.workspace.handoff_hint(tree, handoff) + prompt
+                if os.name == "nt" and run["driver"] == "codex":
+                    prompt = WINDOWS_WRITE_HINT + prompt
                 sink.emit("run.started", driver=info.name, driver_version=info.version, model=run["model"],
                           base_sha=tree.base_sha, work_branch=run["work_branch"])
                 options = self.tool_options(beat, sink)
