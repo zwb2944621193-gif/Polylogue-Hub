@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
 from .auth import current_user, public_user
+from .workbench_memory import memory_author, shared_memories
 from .permissions import user_role
 
 mcp_router = APIRouter()
@@ -43,23 +44,11 @@ TOOLS = [
             "required": ["room_id"],
         },
     },
-    {
-        "name": "polylogue_list_reviews",
-        "description": "列出指定房间的审阅结论及是否需要复核（stale）状态。",
-        "inputSchema": {
-            "type": "object",
-            "properties": {"room_id": {"type": "string", "description": "协作房间 ID"}},
-            "required": ["room_id"],
-        },
-    },
 ]
 
 
 def _is_room_member(room: dict, uid: str) -> bool:
-    if room.get("owner_id") == uid:
-        return True
-    members = room.get("members") or []
-    return any((m.get("id") if isinstance(m, dict) else m) == uid for m in members)
+    return uid in room["member_ids"]
 
 
 def _visible_rooms(db, uid: str) -> list[dict]:
@@ -84,7 +73,6 @@ def _call_tool(state, user: dict, name: str, args: dict[str, Any]) -> Any:
                 "repo_url": r.get("repo_url") or "",
                 "base_branch": r.get("base_branch") or "main",
                 "budget_cny": r.get("budget_cny"),
-                "approval_mode": r.get("approval_mode"),
                 "updated_at": r.get("updated_at"),
             }
             for r in _visible_rooms(db, uid)
@@ -119,34 +107,11 @@ def _call_tool(state, user: dict, name: str, args: dict[str, Any]) -> Any:
         room = db.get("wb_rooms", room_id)
         if not room or not _is_room_member(room, uid):
             raise ValueError("房间不存在或无权访问")
+        items = sorted(shared_memories(db, room_id), key=lambda item: item["updated_at"], reverse=True)
         return [
-            {
-                "id": m["id"],
-                "content": m.get("content") or m.get("text") or "",
-                "category": m.get("category") or "decision",
-                "created_at": m.get("created_at"),
-            }
-            for m in db.list("wb_memories")
-            if m.get("room_id") == room_id and m.get("status") == "confirmed" and not m.get("private")
-        ]
-
-    if name == "polylogue_list_reviews":
-        room_id = str(args.get("room_id") or "").strip()
-        room = db.get("wb_rooms", room_id)
-        if not room or not _is_room_member(room, uid):
-            raise ValueError("房间不存在或无权访问")
-        return [
-            {
-                "id": c["id"],
-                "text": c.get("text") or "",
-                "owner_id": c.get("owner_id"),
-                "status": c.get("status"),
-                "verified_sha": c.get("verified_sha"),
-                "stale_reason": c.get("stale_reason"),
-                "updated_at": c.get("updated_at"),
-            }
-            for c in db.list("review_conclusions")
-            if c.get("room_id") == room_id
+            dict(id=item["id"], kind=item["kind"], content=item["content"], version=item.get("version", 1),
+                 author=memory_author(item), updated_at=item["updated_at"])
+            for item in items[:50]
         ]
 
     raise ValueError(f"未知 MCP 工具: {name}")

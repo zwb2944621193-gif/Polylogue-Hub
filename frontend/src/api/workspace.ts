@@ -4,7 +4,7 @@
  */
 import { apiUrl, req, wsUrl, type ConnStatus } from './client'
 import type {
-  Agent, AgentInput, ApprovalMode, AgentTestInput, AgentTestResult, Flow,
+  Agent, AgentInput, AgentTestInput, AgentTestResult,
   Post, PostInput, ProviderPreset, Session, SessionEvent, SessionFile, SessionInvite, SessionSummary, Space, Task,
   ProviderBill, ProviderPricing, UsageRange, UserPreferences, WorkbenchUsage,
 } from './types'
@@ -14,12 +14,10 @@ export interface CreateSessionInput {
   space: Space
   title?: string
   agent_ids: string[]
-  flow?: Flow
   repo_url?: string
   repo_name?: string
   base_branch?: string
   budget_cny?: number | null
-  approval_mode?: ApprovalMode
 }
 
 export interface SessionPatchInput {
@@ -28,8 +26,6 @@ export interface SessionPatchInput {
   repo_name?: string
   base_branch?: string
   budget_cny?: number | null
-  approval_mode?: ApprovalMode
-  active_branch_id?: string | null
 }
 
 export interface UploadOptions {
@@ -142,20 +138,11 @@ function connect(sessionId: string, opts: { onEvent(e: SessionEvent): void; onSt
 
 export const httpWorkspace: WorkspaceApi = {
   presets: () => req('GET', '/api/providers'),
-  preferences: () => req<UserPreferences>('GET', '/api/preferences')
-    .then((p) => ({
-      default_agent_ids: p.default_agent_ids ?? [],
-      session_flows: p.session_flows ?? {},
-      session_targets: p.session_targets ?? {},
-      pinned_session_ids: p.pinned_session_ids ?? [],
-    })),
-  savePreferences: (patch) => req<UserPreferences>('PATCH', '/api/preferences', patch)
-    .then((p) => ({
-      default_agent_ids: p.default_agent_ids ?? [],
-      session_flows: p.session_flows ?? {},
-      session_targets: p.session_targets ?? {},
-      pinned_session_ids: p.pinned_session_ids ?? [],
-    })),
+  preferences: () => req<UserPreferences>('GET', '/api/preferences').catch(() => ({ default_agent_ids: [], session_targets: {} })),
+  savePreferences: (patch) => req<UserPreferences>('PATCH', '/api/preferences', patch).catch(() => ({
+    default_agent_ids: patch.default_agent_ids ?? [],
+    session_targets: patch.session_targets ?? {},
+  })),
   agents: () => req('GET', '/api/agents'),
   createAgent: (input) => req('POST', '/api/agents', input),
   updateAgent: (id, patch) => req('PATCH', `/api/agents/${enc(id)}`, patch),

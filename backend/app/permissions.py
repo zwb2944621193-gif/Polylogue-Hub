@@ -154,20 +154,12 @@ def _owner_transfer(user, role, ctx):
     return True
 
 
-def _approval_decide(user, role, ctx):
-    uid = user["id"]
-    room = ctx.get("room") or {}
-    approval = ctx.get("approval") or {}
-    # Agent owner or room owner can always decide their own requests
-    if uid == room.get("owner_id") or uid == approval.get("owner_id"):
-        return True
-    # Owner can decide in ALL rooms
-    if role == "owner":
-        return True
-    # Authorized admin can decide ONLY in rooms they belong to
-    if role == "admin":
-        return uid in (room.get("member_ids") or ())
-    return False
+def _settings_view_global(user, role, _ctx):
+    return role in ("owner", "admin")
+
+
+def _settings_update_global(user, role, _ctx):
+    return role == "owner"
 
 
 def _audit_view_all(user, role, _ctx):
@@ -203,7 +195,30 @@ def _self_manage(user, role, ctx):
     return True
 
 
+def _runner_manage(user, role, ctx):
+    runner = ctx.get("runner") or {}
+    return runner.get("owner_id") == user["id"]
+
+
+def _run_view(user, role, ctx):
+    return user["id"] in (ctx.get("room") or {}).get("member_ids", ())
+
+
+def _run_create(user, role, ctx):
+    return (_run_view(user, role, ctx) and _runner_manage(user, role, ctx)
+            and not ctx["runner"].get("revoked_at"))
+
+
+def _run_cancel(user, role, ctx):
+    return _run_view(user, role, ctx) and user["id"] in {
+        ctx["room"].get("owner_id"), (ctx.get("agent_run") or {}).get("created_by")}
+
+
 PERMISSION_TABLE = {
+    "runner.manage": _runner_manage,
+    "agent_run.create": _run_create,
+    "agent_run.view": _run_view,
+    "agent_run.cancel": _run_cancel,
     # Invites
     "invite.list": _invite_list,
     "invite.create": _invite_create,
@@ -224,8 +239,9 @@ PERMISSION_TABLE = {
     "admin.manage": _admin_manage,
     "owner.transfer": _owner_transfer,
     # Approvals
-    "approval.decide": _approval_decide,
     # System & Audit
+    "settings.view_global": _settings_view_global,
+    "settings.update_global": _settings_update_global,
     "audit.view_all": _audit_view_all,
     "audit.view_own": _audit_view_own,
     "audit.export": _audit_export,

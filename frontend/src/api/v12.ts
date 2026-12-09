@@ -1,27 +1,19 @@
 /* ================= 多人多 Agent 合作开发扩展接口契约 ================= */
-import type { AgentCapabilities, AgentHealth, ApprovalMode, ChannelKind, Space } from './types'
+import type { AgentCapabilities, AgentHealth, ChannelKind, Space } from './types'
 
 export type SessionPhase = 'lobby' | 'active'
 export type ContextMode = 'full' | 'recent' | 'memory'
 
 export interface SessionPolicy {
   agents_open: boolean
-  agent_to_agent: boolean
-  auto_reply: boolean
   context: ContextMode
   memory_auto?: boolean
-  isolated_worktree?: boolean
-  approval_mode?: ApprovalMode
 }
 
 export const DEFAULT_POLICY: SessionPolicy = {
   agents_open: true,
-  agent_to_agent: true,
-  auto_reply: false,
   context: 'memory',
   memory_auto: true,
-  isolated_worktree: true,
-  approval_mode: 'risky_and_push',
 }
 
 export interface LobbyAgent {
@@ -58,13 +50,34 @@ export interface Lobby {
 export type MemoryScope = 'session' | 'user'
 export type MemoryKind = 'fact' | 'preference' | 'decision' | 'todo' | 'summary'
 
+export interface MemoryActor {
+  user_id: string
+  user_name: string
+  agent_name: string | null
+  run_id: string | null
+}
+
+export interface MemoryChange {
+  id: string
+  session_id: string
+  memory_id: string
+  version: number
+  action: 'create' | 'update' | 'delete'
+  kind: MemoryKind
+  content: string
+  at: string
+  by: MemoryActor
+}
+
 export interface MemoryItem {
   id: string
   can_edit?: boolean
   scope: MemoryScope
   kind: MemoryKind
   content: string
-  source: { post_id?: string; task_id?: string; author: string } | null
+  source: { post_id?: string; task_id?: string; run_id?: string; author: string } | null
+  version?: number
+  updated_by?: MemoryActor | null
   created_at: string
   updated_at: string
   expires_at: string | null

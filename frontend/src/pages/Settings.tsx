@@ -1,3 +1,4 @@
+import { RunnerSettings } from '../components/RunnerSettings'
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { api, ApiError, type AuthSession } from '../api'
@@ -152,6 +153,7 @@ export function SettingsPage() {
 
         <div className="col gap4">
           <PwaInstallGuide />
+          <RunnerSettings key={user.id} />
 
           {pendingTransfer && pendingTransfer.to_user_id === user.id && (
             <Link to="/transfer-owner" className="card tight" style={{ borderColor: 'color-mix(in srgb, var(--warn) 55%, var(--border))' }}>
@@ -228,6 +230,14 @@ export function SettingsPage() {
                   </div>
                   <Icon name="chevron" size={14} />
                 </Link>
+                <Link className="group-row link-row" to="/admin/settings">
+                  <Icon name="gear" size={16} style={{ color: 'var(--warn)' }} />
+                  <div className="grow">
+                    <b>全局设置</b>
+                    <small>{isOwner ? '团队默认模型、出网白名单、严格合规与高开销模式' : '查看团队全局配置（只读）'}</small>
+                  </div>
+                  <Icon name="chevron" size={14} />
+                </Link>
               </div>
             </div>
           )}
@@ -278,7 +288,6 @@ export function SettingsPage() {
                       <div className="row wrap" style={{ gap: 6 }}>
                         <b>{s.device_name}</b>
                         {s.current && <span className="badge b-pri">本机</span>}
-                        <span className="badge b-ok">可审批</span>
                       </div>
                       <small>
                         最近活动：{fmtDateTime(s.last_active_at)} · IP {s.ip || '未知'} · {daysUntil(s.expires_at)} 天后过期
@@ -291,7 +300,7 @@ export function SettingsPage() {
                 ))
               )}
               {!loadingSessions && sessions.length === 1 && (
-                <div className="group-row faint" style={{ fontSize: 12 }}>只有这一台设备登录了你的账号。设备退出后将立即失去审批能力。</div>
+                <div className="group-row faint" style={{ fontSize: 12 }}>只有这一台设备登录了你的账号。设备退出后将立即失去访问权限。</div>
               )}
             </div>
           </div>
@@ -304,6 +313,7 @@ export function SettingsPage() {
                 <Icon name="lock" size={16} />
                 <div className="grow">
                   <b>通行密钥（面容 / 指纹一键登录与高风险确认）</b>
+                  <p className="faint" style={{ fontSize: 12 }}>后端 WebAuthn 通道将在下一阶段上线，目前敏感操作统一使用当场密码确认。</p>
                 </div>
                 <button className="btn btn-quiet sm" disabled>即将支持</button>
               </div>
@@ -356,7 +366,7 @@ export function SettingsPage() {
                 <Icon name="bell" size={16} />
                 <div className="grow">
                   <b>网页推送通知（Web Push）</b>
-                  <small>待审批、验收申请与待复核结论离线推送（iPhone 需先添加到主屏幕）</small>
+                  <small>主管理员转让与权限变更离线推送（iPhone 需先添加到主屏幕）</small>
                 </div>
                 <button className="btn btn-quiet sm" disabled>即将支持</button>
               </div>
@@ -384,7 +394,7 @@ export function SettingsPage() {
               <button className="icon-btn" onClick={() => setConfirmLogoutOthers(false)} aria-label="关闭"><Icon name="x" /></button>
             </div>
             <div className="sheet-body">
-              <p className="muted">将立即注销除本机外的 {otherSessionsCount} 台设备，这些设备会立刻失去审批和访问权限。</p>
+              <p className="muted">将立即注销除本机外的 {otherSessionsCount} 台设备，这些设备会立刻失去访问权限。</p>
             </div>
             <div className="sheet-foot">
               <button className="btn btn-quiet" onClick={() => setConfirmLogoutOthers(false)}>取消</button>

@@ -1,15 +1,13 @@
-import { Fragment, memo, useEffect, useState } from 'react'
-import type { Flow, Post, Session, SessionAgent, SessionFile, Task, TaskStatus } from '../api'
+import { Fragment, useEffect, useState } from 'react'
+import type { Post, PostFlow, Session, SessionAgent, SessionFile, Task, TaskStatus } from '../api'
 import { fmtDateTime, yuan } from '../labels'
 import { Avatar } from './Avatar'
 import { FileIcon } from './Files'
 import { Icon } from './Icon'
 import { HumanText, MarkdownText } from './RichText'
 
-// 稳定的空依赖数组：避免 memo 的 TaskCard 每次拿到新数组引用而失效
-const NO_DEPS: Task[] = []
-
-export const FLOW_NAME: Record<Flow, string> = { direct: '自由协作', round: '圆桌讨论', pipe: '流水线', cross: '交叉验证', debate: '辩论' }
+/** 帖子上的协作方式标签，旧模式的帖子照常显示 */
+export const FLOW_NAME: Record<PostFlow, string> = { direct: '自由协作', round: '圆桌讨论', pipe: '流水线', cross: '交叉验证', debate: '辩论' }
 
 export const TASK_STATUS: Record<TaskStatus, { label: string; tone: 'run' | 'ok' | 'bad' | 'mute' | 'wait' }> = {
   waiting: { label: '等待中', tone: 'wait' },
@@ -63,8 +61,7 @@ interface CardProps {
   onAgentSettings?(agentId: string): void
 }
 
-// 流式输出期间（task_delta）任务卡片按 task 引用隔离重渲染，避免整页 Markdown 重排
-export const TaskCard = memo(function TaskCard({ t, look, downstream, canAct, onCancel, onRetry, onRelay, onJump, onOpenFile, onPinMemory, onAgentSettings }: CardProps) {
+export function TaskCard({ t, look, downstream, canAct, onCancel, onRetry, onRelay, onJump, onOpenFile, onPinMemory, onAgentSettings }: CardProps) {
   const a = look.agent(t.agent_id)
   const st = TASK_STATUS[t.status]
   useTick(t.status === 'running')
@@ -126,6 +123,7 @@ export const TaskCard = memo(function TaskCard({ t, look, downstream, canAct, on
           <div className="task-error">
             <b>{t.error.message}</b>
             {ERR_HINT[t.error.code] && <span>{ERR_HINT[t.error.code]}</span>}
+            <span className="faint">同一条消息里其他 Agent 的执行不受影响。</span>
           </div>
         ) : null}
         {t.content && <MarkdownText text={t.content} />}
@@ -170,27 +168,7 @@ export const TaskCard = memo(function TaskCard({ t, look, downstream, canAct, on
       </footer>
     </article>
   )
-}, (prev, next) => {
-  const { t, look, downstream } = next
-  if (prev.t !== t || prev.canAct !== next.canAct || prev.onCancel !== next.onCancel ||
-      prev.onRetry !== next.onRetry || prev.onRelay !== next.onRelay || prev.onJump !== next.onJump ||
-      prev.onOpenFile !== next.onOpenFile || prev.onPinMemory !== next.onPinMemory ||
-      prev.onAgentSettings !== next.onAgentSettings) return false
-
-  // Streaming updates replace the lookup object, but only these values affect the card.
-  return prev.look.agent(t.agent_id) === look.agent(t.agent_id) &&
-    t.input_files.every((id) => prev.look.file(id) === look.file(id)) &&
-    t.depends_on.every((id) => {
-      const before = prev.look.task(id)
-      const after = look.task(id)
-      return before && after ? prev.look.agent(before.agent_id) === look.agent(after.agent_id) : before === after
-    }) &&
-    prev.downstream.length === downstream.length &&
-    downstream.every((task, i) => {
-      const before = prev.downstream[i]
-      return before.id === task.id && prev.look.agent(before.agent_id) === look.agent(task.agent_id)
-    })
-})
+}
 
 interface ThreadProps extends Omit<CardProps, 't' | 'downstream' | 'canAct'> {
   post: Post
@@ -202,8 +180,6 @@ interface ThreadProps extends Omit<CardProps, 't' | 'downstream' | 'canAct'> {
 
 export function Thread({ post, tasks, dependentTasks, session, myId, look, ...rest }: ThreadProps) {
   const who = look.person(post.author_id)
-  // 后端在发帖时解析 @成员 并回写 mentioned_user_ids；命中原话「我」时高亮整条帖子
-  const mentionsMe = post.mentioned_user_ids?.includes(myId) ?? false
   const src = post.handoff_task_id ? look.task(post.handoff_task_id) : undefined
   const steps = [...new Set(tasks.map((t) => t.step))].sort((a, b) => a - b)
   const done = tasks.filter((t) => t.status === 'done').length
@@ -214,7 +190,7 @@ export function Thread({ post, tasks, dependentTasks, session, myId, look, ...re
 
   return (
     <section className="thread" id={`post-${post.id}`}>
-      <div className={`post ${mentionsMe ? 'mentions-me' : ''}`}>
+      <div className="post">
         {who && <Avatar name={who.name} short={who.short} color={who.color} kind="human" />}
         <div className="post-body">
           <div className="post-meta">
@@ -247,7 +223,10 @@ export function Thread({ post, tasks, dependentTasks, session, myId, look, ...re
 
           {post.content && (
             <div className="post-text">
-              <HumanText text={post.content} members={session.members} agents={session.agents} authorId={post.author_id} />
+              <HumanText text={post.content} seats={[
+                ...session.agents.map((a) => ({ name: a.name })),
+                ...session.members.map((m) => ({ name: m.name })),
+              ]} />
             </div>
           )}
 
@@ -278,7 +257,7 @@ export function Thread({ post, tasks, dependentTasks, session, myId, look, ...re
                 t={t}
                 look={look}
                 canAct={canAct}
-                downstream={dependentTasks.get(t.id) ?? NO_DEPS}
+                downstream={dependentTasks.get(t.id) ?? []}
                 {...rest}
               />
             ))}

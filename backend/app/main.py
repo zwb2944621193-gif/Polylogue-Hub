@@ -20,11 +20,11 @@ from .auth import (
     same_origin,
 )
 from .config import Settings
-from .db import Store
-from .links import links
+from .db import Store, now
+from .runner_service import room_agents, room_runs
+from .runner_api import RunnerHub, recycle, runner_router
+from .runner_gateway import router as runner_gateway_router
 from .mcp_server import mcp_router
-from .private_verify import private_verify
-from .review_conclusions import reviews_router
 from .workbench_api import wb
 from .workbench_state import Workbench
 
@@ -58,6 +58,12 @@ def create_app(settings: Settings | None = None):
                         db.put("settings", "seed_admin", user["id"])
                     db.put("settings", "fake_seeded", True)
             migrate_auth_data(db, settings_now)
+            workbench.snapshot_extras.append(lambda room, uid: {
+                "agent_runs": room_runs(db, room["id"], 20),
+                "runner_agents": room_agents(db, room, now()),
+            })
+            state.runner_hub = RunnerHub()
+            workbench.spawn(recycle(state))
             yield
         finally:
             if workbench is not None:
@@ -90,10 +96,8 @@ def create_app(settings: Settings | None = None):
         return failure(exc.status, exc.code, exc.message, exc.detail)
 
     @app.exception_handler(RequestValidationError)
-    async def invalid_request(request: Request, _exc: RequestValidationError):
-        path = request.url.path
-        status = 422 if path == "/api/role-presets" or path.startswith("/api/role-presets/") else 400
-        return failure(status, "invalid_request", "请求字段无效")
+    async def invalid_request(_request: Request, _exc: RequestValidationError):
+        return failure(400, "invalid_request", "请求字段无效")
 
     @app.exception_handler(HTTPException)
     async def http_error(_request: Request, exc: HTTPException):
@@ -105,11 +109,10 @@ def create_app(settings: Settings | None = None):
     async def server_error(_request: Request, _exc: Exception):
         return failure(500, "internal_error", "服务器暂时无法处理请求")
 
+    app.include_router(runner_router)
+    app.include_router(runner_gateway_router)
     app.include_router(api)
-    app.include_router(links)
     app.include_router(mcp_router)
-    app.include_router(private_verify)
-    app.include_router(reviews_router)
     app.include_router(wb)
     return app
 

@@ -48,7 +48,7 @@ internal sealed class Polylogue : Form
     private Polylogue()
     {
         using (var g = CreateGraphics()) scale = g.DpiX / 96f;
-        Text = "Polylogue 2.2 · 多人多 Agent 合作开发";
+        Text = "Polylogue 2.3 · 多人多 Agent 合作开发";
         Font = new Font(FontName, 9.5f);
         BackColor = Color.FromArgb(13, 16, 23);
         var area = Screen.PrimaryScreen.WorkingArea;
@@ -138,7 +138,7 @@ internal sealed class Polylogue : Form
             var environment = await CoreWebView2Environment.CreateAsync(null, Path.Combine(data, "WebView2"));
             await view.EnsureCoreWebView2Async(environment);
             var core = view.CoreWebView2;
-            core.Settings.UserAgent += " PolylogueDesktop/2.2";
+            core.Settings.UserAgent += " PolylogueDesktop/2.3";
             core.Settings.AreDevToolsEnabled = false;
             core.Settings.IsWebMessageEnabled = false;
             core.Settings.AreHostObjectsAllowed = false;

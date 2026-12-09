@@ -148,9 +148,11 @@
 - `POST /api/admin/owner/transfer/accept` — 仅接收方确认 → `200 {"new_owner": ..., "former_owner": ...}`（原 `owner` 自动变为 `admin`）。
 - `POST /api/admin/owner/transfer/cancel` — 发起方或接收方取消 → `204`。
 
-### 2.4 团队预算上限与审计日志
+### 2.4 团队预算上限、全局设置与审计日志
 - `GET /api/admin/budgets`（`owner`、`admin`）/ `PATCH /api/admin/budgets`（仅 `owner`）
   - 字段：`team_budget_cny`, `per_user_limit_cny`。
+- `GET /api/admin/settings`（`owner`、`admin`）/ `PATCH /api/admin/settings`（仅 `owner` + `confirm_password`）
+  - 字段：`default_model`, `egress_whitelist`, `compliance_strict`, `high_cost_modes_enabled`。
 - `GET /api/audit-logs?limit=200` — `owner`/`admin` 看全部，`member` 仅看与自己相关的审计记录。
 - `GET /api/audit-logs/export?format=json|csv` — 权限：`audit.export`（仅 `owner`）。
 - `DELETE /api/audit-logs` — 任何人调用一律返回 `403 forbidden`（审计日志不可删除）。
@@ -306,18 +308,3 @@ OpenAPI 标识格式：`METHOD /path`、`METHOD /path#field`、`METHOD /path#fie
 | `review_conclusion` | WP6 新增或重新确认审阅结论 | `conclusion` |
 | `review_stale` | WP6 结论因新提交/接口变动变为待复核 | `session_id`, `conclusion`, `reason` (`from_sha`, `to_sha`, `diff_range`, `changed_files`, `matched_apis`) |
 | `reviews_updated` | WP6 房间内批量待复核通知 | `stale_ids`, `conclusions` |
-| `mention` | v2.2 房间公开消息中 `@成员` 实时提醒 | `session_id`, `post_id`, `author_id`, `author_name`, `mentioned_user_ids`, `preview`（正文前 60 字，已脱敏）, `created_at` |
-
----
-
-## 八、v2.2 第二章新增字段与契约
-
-### 8.1 用户偏好房间置顶（`GET/PATCH /api/preferences`）
-- 新增字段：`pinned_session_ids: string[]`（最多 50 项，整体替换语义）。
-- 读写均自动去重并过滤为当前用户所属房间，保持顺序。
-
-### 8.2 `@成员` 提及解析（`POST /api/sessions/{rid}/posts`）
-- `Post` 出参新增 `mentioned_user_ids: string[]`（始终存在，未提及时为 `[]`）。
-- 解析规则：仅匹配当前房间中未停用的成员，排除作者本人。先匹配更长的名字，同长度时显示名优先于用户名。匹配使用原文的空白和中英文标点判定末尾边界，跳过已匹配的片段，按正文顺序去重返回。
-- 房间成员对象附带 `username`（旧账号可为 `null`）和 `disabled`，用于让发言框、正文徽章和后端通知共用提及规则。
-- 公开消息（非私有）落库后通过 `/ws/user` 向每个被提及成员推送 `type: "mention"` 事件；`client_id` 幂等重发不重复推送；私有消息不推送。

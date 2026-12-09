@@ -1,22 +1,19 @@
 import { memo, useEffect, useRef, useState, type ReactNode } from 'react'
 import Markdown, { type Components } from 'react-markdown'
-import type { SessionAgent, SessionMember } from '../api'
-import { findMentions } from '../api/mentions'
+import type { Seat } from '../api'
 
-export const HumanText = memo(function HumanText({ text, members, agents, authorId }: {
-  text: string; members: SessionMember[]; agents: SessionAgent[]; authorId: string
-}) {
-  const parts: ReactNode[] = []
-  let offset = 0
-  for (const mention of findMentions(text, members, agents, authorId)) {
-    parts.push(text.slice(offset, mention.start))
-    parts.push(<span key={mention.start} className={mention.kind === 'member' ? 'at at-member' : 'at'}>
-      {text.slice(mention.start, mention.end)}
-    </span>)
-    offset = mention.end
-  }
-  return <span className="human-text">{parts}{text.slice(offset)}</span>
-})
+/** 把人类消息里的 @名字 高亮。内容按纯文本处理，不解析 HTML */
+export function HumanText({ text, seats }: { text: string; seats: Pick<Seat, 'name'>[] }) {
+  const names = seats.map((s) => s.name).filter(Boolean).sort((a, b) => b.length - a.length)
+  const re = names.length
+    ? new RegExp(`(@(?:${names.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})|@[^\\s，。；、！？,.;:!?:：]+)`, 'g')
+    : /(@[^\s，。；、！？,.;:!?:：]+)/g
+  return (
+    <span className="human-text">
+      {text.split(re).map((part, i) => (i % 2 === 1 ? <span key={i} className="at">{part}</span> : part))}
+    </span>
+  )
+}
 
 interface HastText { type: 'text'; value: string }
 interface HastEl { type: 'element'; tagName: string; properties?: { className?: string[] }; children?: (HastEl | HastText)[] }

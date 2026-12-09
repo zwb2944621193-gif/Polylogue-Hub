@@ -1,36 +1,17 @@
 import { useEffect, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
-import { ws, type ApprovalMode, type Flow } from '../api'
+import { ws } from '../api'
 import { AgentForm } from '../components/AgentForm'
 import { Avatar } from '../components/Avatar'
-import { BrandMark, Icon, ModeGlyph } from '../components/Icon'
-import { RoomActions } from '../components/RoomActions'
-import { FLOW_NAME } from '../components/Timeline'
-import { FLOW_MIN, saveFlow } from '../components/WorkComposer'
+import { BrandMark, Icon } from '../components/Icon'
 import { timeAgo } from '../labels'
 import { useSession } from '../state/session'
 import { useToast } from '../state/toast'
 import { useWorkspace } from '../state/workspace'
 
-const FLOW_ORDER: Flow[] = ['pipe', 'cross', 'direct', 'round', 'debate']
-const FLOW_DESC: Record<Flow, string> = {
-  pipe: '规划 → 编码 → 审查，多 Agent 分工接力',
-  cross: '多 Agent 独立验证，最后由裁判汇总分歧',
-  direct: '自由讨论，@ 提及谁就由谁响应',
-  round: '按顺序轮流发言与方案收敛',
-  debate: '正反方交替质询，裁判给出结论',
-}
-const APPROVAL_LABELS: Record<ApprovalMode, string> = {
-  every_command: '全部审批',
-  risky_and_push: '危险命令+Push',
-  none: '自动放行',
-}
-
 export function HomePage() {
   const { user } = useSession()
-  const { agents, sessions, prefs, refreshSessions } = useWorkspace()
-  const pins = new Set(prefs.pinned_session_ids)
-  const rooms = [...sessions.filter((s) => pins.has(s.id)), ...sessions.filter((s) => !pins.has(s.id))]
+  const { agents, sessions, refreshSessions } = useWorkspace()
   const toast = useToast()
   const nav = useNavigate()
   const loc = useLocation()
@@ -50,7 +31,7 @@ export function HomePage() {
           <BrandMark size={36} />
           <div className="grow">
             <h1>{hello}，{user?.name}</h1>
-            <p>多人多 Agent 合作开发工作台 · 同一仓库、独立 Worktree、危险命令审批闸门与透明费用归属。</p>
+            <p>多人多 Agent 合作开发工作台 · 同一仓库，Work 区交给自己的 Runner Agent 干活，Chat 区和成员交流，费用归属透明。</p>
           </div>
           <div className="row">
             <button className="btn btn-quiet" onClick={() => setStart('join')}><Icon name="enter" size={14} />邀请码加入</button>
@@ -63,7 +44,7 @@ export function HomePage() {
             <span className="entry-ic pri"><Icon name="branch" size={22} /></span>
             <div className="entry-text">
               <h2>创建合作开发房间</h2>
-              <p>绑定 Git 仓库与基准分支，设置预算上限与审批档位，邀请队友带上各自 Agent 进入等待室。</p>
+              <p>绑定 Git 仓库与基准分支，设置预算上限，邀请队友带上各自 Agent 进入等待室。</p>
               <span className="entry-cta">配置仓库与规则 <Icon name="chevron" size={13} /></span>
             </div>
           </button>
@@ -71,7 +52,7 @@ export function HomePage() {
             <span className="entry-ic ok"><Icon name="team" size={22} /></span>
             <div className="entry-text">
               <h2>加入团队协作房间</h2>
-              <p>输入房主分享的 6 位邀请码，勾选你要贡献的 Agent，与团队共享时间线、Worktree 与架构记忆。</p>
+              <p>输入房主分享的 6 位邀请码，勾选你要贡献的 Agent，与团队共享时间线与架构记忆。</p>
               <span className="entry-cta">输入邀请码加入 <Icon name="chevron" size={13} /></span>
             </div>
           </button>
@@ -84,24 +65,23 @@ export function HomePage() {
               <span className="faint" style={{ fontSize: 12 }}>共 {sessions.length} 个房间</span>
             </div>
             <div className="recent-list">
-              {rooms.map((s) => {
+              {sessions.map((s) => {
                 const cost = s.cost_cny ?? 0
                 const budget = s.budget_cny
                 const ratio = budget ? Math.min(100, Math.round((cost / budget) * 100)) : 0
                 return (
-                  <div key={s.id} className="room-row-card">
+                  <button key={s.id} className="room-row-card" onClick={() => nav(`/s/${s.id}`)}>
                     <div className="rr-head">
                       <span className="badge b-ok"><span className={`dot ${s.busy ? 'd-ok' : 'd-warn'}`} />{s.busy ? '协作中' : '就绪'}</span>
-                      <Link className="rr-title room-card-link" to={`/s/${s.id}`}>{s.title}</Link>
+                      <b className="rr-title">{s.title}</b>
                       {s.repo_name && <span className="branch-pill mono rr-repo"><Icon name="branch" size={11} />{s.repo_name} · {s.base_branch || 'main'}</span>}
                       <span className="rr-meta-right">
-                        {(s.pending_approvals ?? 0) > 0 && <span className="badge b-warn"><Icon name="shield" size={10} />{s.pending_approvals} 待审批</span>}
                         <span className="faint mono rr-time">{timeAgo(s.updated_at)}</span>
                       </span>
                     </div>
-                    {s.last_preview && <p className="rr-prev">{s.last_preview}</p>}
+                    <p className="rr-prev">{s.last_preview || '房间已就绪，点击进入协作工作台或等待室'}</p>
                     <div className="row rr-foot">
-                      <span>{s.member_count} 成员 · {s.agent_count} Agent{s.branch_count ? ` · ${s.branch_count} 分支` : ''}{s.file_count ? ` · ${s.file_count} 文件` : ''}</span>
+                      <span>{s.member_count} 成员 · {s.agent_count} Agent{s.file_count ? ` · ${s.file_count} 文件` : ''}</span>
                       <span className="sp" />
                       {budget != null && (
                         <span className="cost-inline mono">
@@ -109,14 +89,14 @@ export function HomePage() {
                           <span className="meter"><i style={{ width: `${ratio}%`, background: ratio >= 100 ? 'var(--bad)' : ratio >= 80 ? 'var(--warn)' : 'var(--ok)' }} /></span>
                         </span>
                       )}
-                      <RoomActions s={s} variant="card" />
                     </div>
-                  </div>
+                  </button>
                 )
               })}
               {!sessions.length && (
                 <div className="card empty-card">
                   <b>还没有合作房间</b>
+                  <p className="faint">点击上方「创建合作开发房间」绑定仓库开始冲刺，或输入队友的 6 位邀请码加入。</p>
                 </div>
               )}
             </div>
@@ -179,13 +159,11 @@ function StartSheet({ initialTab, invite, onClose, onDone, toast }: { initialTab
   const [repoUrl, setRepoUrl] = useState('')
   const [baseBranch, setBaseBranch] = useState('main')
   const [budget, setBudget] = useState('100')
-  const [approvalMode, setApprovalMode] = useState<ApprovalMode>('risky_and_push')
   const [picked, setPicked] = useState<string[]>([])
   const [code, setCode] = useState(invite)
   const [busy, setBusy] = useState(false)
   const [newAgent, setNewAgent] = useState(false)
   const [error, setError] = useState('')
-  const [flow, setFlow] = useState<Flow>('pipe')
 
   useEffect(() => {
     const saved = prefs.default_agent_ids.filter((id) => agents.some((a) => a.id === id))
@@ -201,14 +179,11 @@ function StartSheet({ initialTab, invite, onClose, onDone, toast }: { initialTab
         space: 'team',
         title: title.trim() || undefined,
         agent_ids: picked,
-        flow,
         repo_url: repoUrl.trim(),
         base_branch: baseBranch.trim() || 'main',
         budget_cny: budgetVal,
-        approval_mode: approvalMode,
       })
-      saveFlow(s.id, flow)
-      updatePrefs({ default_agent_ids: picked, session_flows: { [s.id]: flow } }).catch(() => {})
+      updatePrefs({ default_agent_ids: picked }).catch(() => {})
       onDone(s.id)
     } catch (e) { setError((e as Error).message) } finally { setBusy(false) }
   }
@@ -263,30 +238,6 @@ function StartSheet({ initialTab, invite, onClose, onDone, toast }: { initialTab
                 <div className="field">
                   <label htmlFor="s-budget">本场预算上限（¥ CNY）</label>
                   <input id="s-budget" className="input mono" value={budget} placeholder="100" onChange={(e) => setBudget(e.target.value)} />
-                </div>
-                <div className="field">
-                  <label>命令审批档位</label>
-                  <div className="seg sm" role="group">
-                    {(['every_command', 'risky_and_push', 'none'] as ApprovalMode[]).map((m) => (
-                      <button key={m} type="button" aria-pressed={approvalMode === m} onClick={() => setApprovalMode(m)}>
-                        {APPROVAL_LABELS[m]}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
-
-              <div className="field">
-                <label>默认协作方式</label>
-                <div className="flow-cards">
-                  {FLOW_ORDER.map((f) => (
-                    <button key={f} type="button" aria-checked={flow === f} role="radio" className="flow-card" onClick={() => setFlow(f)}>
-                      <span className="fc-glyph">{f === 'direct' ? <Icon name="send" size={15} /> : <ModeGlyph mode={f} size={18} />}</span>
-                      <b>{FLOW_NAME[f]}</b>
-                      <small>{FLOW_DESC[f]}</small>
-                      <em>{FLOW_MIN[f] > 1 ? `≥ ${FLOW_MIN[f]} Agent` : '随时 @'}</em>
-                    </button>
-                  ))}
                 </div>
               </div>
 
